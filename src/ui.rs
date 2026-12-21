@@ -34,6 +34,7 @@ pub fn draw(t: &mut Term, app: &mut App) {
         Tab::Messages => draw_msgs(t, app, body),
         Tab::Devices => draw_devices(t, app, body),
         Tab::Transmit => draw_tx(t, app, body),
+        Tab::Fw => draw_fw(t, app, body),
     }
     draw_foot(t, app, foot);
     if app.builder.is_some() {
@@ -116,7 +117,7 @@ fn draw_builder(t: &mut Term, app: &App, area: Rect) {
 }
 
 fn draw_head(t: &mut Term, app: &App, area: Rect) {
-    let [tabs, info] = Layout::horizontal([Constraint::Length(48), Constraint::Min(10)]).areas(area);
+    let [tabs, info] = Layout::horizontal([Constraint::Length(62), Constraint::Min(10)]).areas(area);
     let idx = Tab::ALL.iter().position(|x| *x == app.tab).unwrap_or(0);
     t.render_widget(
         Tabs::new(Tab::ALL.map(|x| x.title()))
@@ -302,6 +303,105 @@ fn draw_msgs(t: &mut Term, app: &mut App, full: Rect) {
     }
 }
 
+fn draw_fw(t: &mut Term, app: &mut App, area: Rect) {
+    let now = app.now();
+    let (dim, key) = (Style::new().fg(Color::DarkGray), Style::new().fg(Color::Cyan).bold());
+    let [cfg, prog, log] = Layout::vertical([Constraint::Length(8), Constraint::Length(6), Constraint::Min(3)]).areas(area);
+
+    let file_info = match std::fs::metadata(app.fw_path.trim()) {
+        Ok(m) if m.is_file() => format!("{} バイト", m.len()),
+        Ok(_) => "ファイルではありません".into(),
+        Err(_) if app.fw_path.trim().is_empty() => "未指定".into(),
+        Err(e) => format!("読めません: {e}"),
+    };
+    let running = app.fw_running();
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(" ファイル  ", dim),
+            Span::styled(if app.fw_path.is_empty() { "(未指定)".to_string() } else { app.fw_path.clone() }, Style::new().bold()),
+            Span::styled(format!("   [{file_info}]"), dim),
+        ]),
+        Line::from(vec![
+            Span::styled(" 対象ID    ", dim),
+            Span::styled(format!("{} (0x{:02X})", app.fw_target, app.fw_target), Style::new().bold()),
+            Span::styled("     ホストID  ", dim),
+            Span::styled(format!("0x{:02X}", app.fw_host), Style::new().bold()),
+            Span::styled(format!("     接続: {}", app.iface), dim),
+        ]),
+        Line::from(""),
+    ];
+    if running {
+        lines.push(Line::from(Span::styled(" 更新中です。電源を切らず、バスに他の通信を流さないでください。Esc で中止 (中止するとモータは更新途中の状態になります)", Style::new().fg(Color::Yellow))));
+    } else if app.fw_confirm {
+        lines.push(Line::from(Span::styled(
+            format!(" ⚠ ID 0x{:02X} のファームウェアを書き換えます。途中で失敗するとモータが起動しなくなることがあります。よければもう一度 Enter、やめるなら Esc", app.fw_target),
+            Style::new().fg(Color::Black).bg(Color::Yellow).bold(),
+        )));
+    } else {
+        lines.push(Line::from(vec![
+            Span::styled(" f", key),
+            Span::styled(":ファイル  ", dim),
+            Span::styled("i", key),
+            Span::styled(":対象ID  ", dim),
+            Span::styled("H", key),
+            Span::styled(":ホストID  ", dim),
+            Span::styled("Enter", key),
+            Span::styled(":更新開始 (確認あり)", dim),
+        ]));
+    }
+    lines.push(Line::from(Span::styled(" RobStride の OTA (CAN 2.0 / 1Mbps 想定)。更新中は周期送信を止め、Trace へはデータ転送を載せません。", dim)));
+    t.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(Block::bordered().title(" FW Update · RobStride OTA ")), cfg);
+
+    // --- 進捗
+    let mut pl: Vec<Line> = Vec::new();
+    match &app.fw {
+        None => pl.push(Line::from(Span::styled(" 未実行", dim))),
+        Some(o) => {
+            let (color, state) = match o.phase {
+                crate::fw::Phase::Done => (Color::LightGreen, "完了"),
+                crate::fw::Phase::Failed => (Color::LightRed, "失敗"),
+                _ => (Color::Cyan, o.phase.label()),
+            };
+            let end = o.finished.unwrap_or(now);
+            let el = (end - o.started).max(0.0);
+            let total = o.size();
+            let done = o.bytes_done();
+            let ratio = if o.phase == crate::fw::Phase::Done { 1.0 } else { done as f64 / total.max(1) as f64 };
+            let speed = if el > 0.5 { done as f64 / el } else { 0.0 };
+            let eta = if o.phase == crate::fw::Phase::Data && speed > 0.0 { format!("  残り約 {:.0} 秒", (total - done) as f64 / speed) } else { String::new() };
+            pl.push(Line::from(vec![
+                Span::styled(format!(" {state}"), Style::new().fg(color).bold()),
+                Span::raw(format!("   {}/{} バイト  パケット {}/{}", done, total, o.next.min(o.packs), o.packs)),
+                Span::styled(format!("   {el:.1}s  {:.1} KB/s{eta}   再送 {}", speed / 1000.0, o.resent), dim),
+            ]));
+            if let Some(e) = &o.error {
+                pl.push(Line::from(Span::styled(format!(" {e}"), Style::new().fg(Color::LightRed))));
+            }
+            if let Some(u) = o.uid {
+                pl.push(Line::from(Span::styled(format!(" MCU UID {}", u.iter().map(|b| format!("{b:02X}")).collect::<String>()), dim)));
+            }
+            let w = prog.width.saturating_sub(4) as usize;
+            let filled = (ratio * w as f64) as usize;
+            pl.push(Line::from(vec![
+                Span::raw(" "),
+                Span::styled("█".repeat(filled.min(w)), Style::new().fg(color)),
+                Span::styled("░".repeat(w - filled.min(w)), dim),
+                Span::raw(format!(" {:.0}%", ratio * 100.0)),
+            ]));
+        }
+    }
+    t.render_widget(Paragraph::new(pl).block(Block::bordered().title(" 進捗 ")), prog);
+
+    // --- ログ (新しいものが下)
+    let n = log.height.saturating_sub(2) as usize;
+    let items: Vec<Line> = app
+        .fw
+        .as_ref()
+        .map(|o| o.log.iter().rev().take(n).rev().map(|s| Line::from(format!(" {s}"))).collect())
+        .unwrap_or_default();
+    t.render_widget(Paragraph::new(items).block(Block::bordered().title(" ログ ")), log);
+}
+
 fn draw_tx(t: &mut Term, app: &mut App, area: Rect) {
     app.tx_sel = app.tx_sel.min(app.tx_jobs.len().saturating_sub(1));
     let rows: Vec<Row> = app
@@ -342,6 +442,9 @@ fn draw_foot(t: &mut Term, app: &App, area: Rect) {
                 InputKind::Filter => "filter (例: 100-1FF,!123 / 空で解除) > ",
                 InputKind::TxAdd => "tx (例: 123#DEADBEEF@100) > ",
                 InputKind::DevAdd => "デバイス (例: 5 / odrive:1 / robstride:rs03:0x7F) > ",
+                InputKind::FwFile => "ファームウェア (.bin) のパス > ",
+                InputKind::FwTarget => "更新するモータのID (例: 3 / 0x03) > ",
+                InputKind::FwHost => "ホストID (既定 0xFD) > ",
                 InputKind::DevProto => "このデバイスのプロトコル (例: vesc, odrive, damiao:dm4340) > ",
                 InputKind::TxEdit => "tx 編集 (ID#DATA[@ms]) > ",
                 InputKind::Protocol => "decode (空=OFF 例: odrive, vesc, damiao, robstride:rs03) > ",
@@ -362,7 +465,7 @@ fn draw_foot(t: &mut Term, app: &App, area: Rect) {
             t.render_widget(Paragraph::new(app.status.clone()).fg(Color::Yellow), l1);
             t.render_widget(
                 Paragraph::new(
-                    "←→/Tab/1-4:画面  p:停止  c:クリア  /:フィルタ  s:ログ保存  b:ビットレート  d/P:プロトコル  w:プリセット保存  x:手入力送信  m:定義から送信  ↑↓:移動  q:終了",
+                    "←→/Tab/1-5:画面  p:停止  c:クリア  /:フィルタ  s:ログ保存  b:ビットレート  d/P:プロトコル  w:プリセット保存  x:手入力送信  m:定義から送信  ↑↓:移動  q:終了",
                 )
                 .wrap(Wrap { trim: true })
                 .dark_gray(),

@@ -15,6 +15,12 @@ pub struct Preset {
     /// slcan CANable のシリアルデバイス
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canable: Option<String>,
+    /// RobStride 公式 USB-CAN アダプタのシリアルデバイス
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robstride_usb: Option<String>,
+    /// そのシリアル速度 [bps] (既定 921600)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_baud: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bitrate: Option<u32>,
     /// デコードに使うプロトコル定義名 (例: odrive, robstride:rs03)

@@ -64,6 +64,8 @@ pub enum Event {
 pub enum Bus {
     Socket(CanSocket),
     Slcan(Mutex<Box<dyn SerialPort>>),
+    /// RobStride 公式 USB-CAN アダプタ ("AT" 形式のバイナリ)
+    At(Mutex<Box<dyn SerialPort>>),
     Demo,
 }
 
@@ -72,6 +74,7 @@ impl Bus {
     pub fn set_bitrate(&self, iface: &str, bps: u32) -> Result<()> {
         match self {
             Bus::Demo => anyhow::bail!("デモ信号ではビットレートを設定できません"),
+            Bus::At(_) => anyhow::bail!("このアダプタ (AT形式) はビットレートを設定する方法が不明なため、変更できません"),
             Bus::Slcan(port) => {
                 let code = slcan_speed_code(bps)?;
                 let mut p = port.lock().map_err(|_| anyhow!("シリアルポートのロックに失敗"))?;
@@ -108,6 +111,12 @@ impl Bus {
     pub fn send(&self, f: &Frame) -> Result<()> {
         match self {
             Bus::Demo => Ok(()),
+            Bus::At(port) => {
+                let mut p = port.lock().map_err(|_| anyhow!("シリアルポートのロックに失敗"))?;
+                p.write_all(&encode_at(f)?).context("シリアル送信失敗")?;
+                p.flush()?;
+                Ok(())
+            }
             Bus::Slcan(port) => {
                 let mut p = port.lock().map_err(|_| anyhow!("シリアルポートのロックに失敗"))?;
                 p.write_all(encode_slcan(f)?.as_bytes()).context("シリアル送信失敗")?;
@@ -166,6 +175,8 @@ pub enum Source {
     Socket(String),
     /// slcan ファームウェアの CANable (シリアルデバイス, ビットレート)
     Canable(String, u32),
+    /// RobStride 公式 USB-CAN アダプタ (シリアルデバイス, シリアル速度 [bps])
+    At(String, u32),
 }
 
 /// 受信スレッドを起動する。
@@ -173,6 +184,7 @@ pub fn spawn(src: Source, start: Instant) -> Result<(Receiver<Event>, Bus)> {
     let (tx, rx) = channel();
     match src {
         Source::Canable(path, bitrate) => spawn_slcan(&path, bitrate, start, tx).map(|bus| (rx, bus)),
+        Source::At(path, baud) => spawn_at(&path, baud, start, tx).map(|bus| (rx, bus)),
         Source::Socket(name) => {
             let name = name.as_str();
             let rx_sock = CanSocket::open(name).with_context(|| format!("{name} を開けません"))?;
@@ -318,6 +330,121 @@ fn parse_slcan(line: &str, ts: f64) -> Option<Frame> {
     Some(Frame { ts, id, ext, rtr, err: false, tx: false, dlc, data })
 }
 
+/// AT形式 (RobStride 公式 USB-CAN アダプタ) のフレーム:
+/// `41 54 | ID(4バイト, 大エンディアン) | DLC | データ | 0D 0A`
+/// ID部は STM32 の CAN_TIxR と同じ並び (拡張: id<<3 | 0x04、標準: id<<21、RTR: 0x02)。
+/// 出典: RobStride/CAN-USB-data-conversion の変換ツールのソース (拡張IDのみ。標準IDとRTRは慣例からの推定)。
+pub fn encode_at(f: &Frame) -> Result<Vec<u8>> {
+    if f.data.len() > 8 {
+        anyhow::bail!("データが8バイトを超えています");
+    }
+    let mut reg: u32 = if f.ext {
+        if f.id > 0x1FFF_FFFF {
+            anyhow::bail!("IDが範囲外です: {:X}", f.id);
+        }
+        (f.id << 3) | 0x04
+    } else {
+        if f.id > 0x7FF {
+            anyhow::bail!("IDが範囲外です: {:X}", f.id);
+        }
+        f.id << 21
+    };
+    if f.rtr {
+        reg |= 0x02;
+    }
+    let dlc = if f.rtr { f.dlc.min(8) } else { f.data.len() };
+    let mut v = vec![b'A', b'T'];
+    v.extend(reg.to_be_bytes());
+    v.push(dlc as u8);
+    // RTR でもフレーム長を固定するため、DLC 分のゼロを付ける (アダプタ側の実際の扱いは未確認)
+    if f.rtr {
+        v.extend(std::iter::repeat_n(0u8, dlc));
+    } else {
+        v.extend(&f.data);
+    }
+    v.extend(b"\r\n");
+    Ok(v)
+}
+
+/// 受信バッファから完成したフレームを取り出す。`AT` で始まらないゴミや壊れた並びは1バイトずつ捨てて再同期する。
+pub fn parse_at(buf: &mut Vec<u8>, ts: f64) -> Vec<Frame> {
+    let mut out = Vec::new();
+    loop {
+        // 先頭を "AT" に合わせる
+        match buf.windows(2).position(|w| w == b"AT") {
+            Some(0) => {}
+            Some(p) => {
+                buf.drain(..p);
+            }
+            None => {
+                // 末尾の 'A' だけは次の 'T' 待ちで残す
+                let keep = usize::from(buf.last() == Some(&b'A'));
+                let n = buf.len() - keep;
+                buf.drain(..n);
+                return out;
+            }
+        }
+        if buf.len() < 7 {
+            return out;
+        }
+        let dlc = buf[6] as usize;
+        if dlc > 8 {
+            buf.drain(..1);
+            continue;
+        }
+        let total = 7 + dlc + 2;
+        if buf.len() < total {
+            return out;
+        }
+        if &buf[7 + dlc..total] != b"\r\n" {
+            buf.drain(..1);
+            continue;
+        }
+        let reg = u32::from_be_bytes([buf[2], buf[3], buf[4], buf[5]]);
+        let ext = reg & 0x04 != 0;
+        let rtr = reg & 0x02 != 0;
+        let id = if ext { reg >> 3 } else { reg >> 21 };
+        let data = if rtr { vec![] } else { buf[7..7 + dlc].to_vec() };
+        out.push(Frame { ts, id, ext, rtr, err: false, tx: false, dlc, data });
+        buf.drain(..total);
+    }
+}
+
+fn spawn_at(path: &str, baud: u32, start: Instant, tx: Sender<Event>) -> Result<Bus> {
+    let port = serialport::new(path, baud)
+        .timeout(Duration::from_millis(200))
+        .open()
+        .with_context(|| format!("{path} を開けません (権限は dialout グループ等を確認)"))?;
+    port.clear(serialport::ClearBuffer::Input)?;
+    let mut reader = port.try_clone().context("シリアルポートを複製できません")?;
+    thread::spawn(move || {
+        let mut buf = Vec::<u8>::new();
+        let mut chunk = [0u8; 512];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => {}
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    for f in parse_at(&mut buf, start.elapsed().as_secs_f64()) {
+                        if tx.send(Event::Frame(f)).is_err() {
+                            return;
+                        }
+                    }
+                    if buf.len() > 4096 {
+                        buf.clear();
+                    }
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
+                Err(e) => {
+                    let _ = tx.send(Event::Error(format!("シリアル受信エラー: {e}")));
+                    return;
+                }
+            }
+        }
+    });
+    Ok(Bus::At(Mutex::new(port)))
+}
+
 fn spawn_slcan(path: &str, bitrate: u32, start: Instant, tx: Sender<Event>) -> Result<Bus> {
     let code = slcan_speed_code(bitrate)?;
     let mut port = serialport::new(path, 115_200)
@@ -405,5 +532,51 @@ pub fn fmt_bitrate(bps: u32) -> String {
         format!("{}k", bps / 1_000)
     } else {
         format!("{bps}")
+    }
+}
+
+#[cfg(test)]
+mod at_tests {
+    use super::*;
+
+    #[test]
+    fn at_format_matches_official_tool() {
+        // RobStride 公式変換ツールの例: 90 07 E8 0C ↔ 12 00 FD 01 (ID 0x1200FD01)
+        let f = Frame::new(0x1200FD01, true, vec![1, 2, 3]);
+        assert_eq!(encode_at(&f).unwrap(), [0x41, 0x54, 0x90, 0x07, 0xE8, 0x0C, 3, 1, 2, 3, 0x0D, 0x0A]);
+        let mut buf = encode_at(&f).unwrap();
+        let got = parse_at(&mut buf, 1.5);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].id, got[0].ext, got[0].rtr, got[0].data.clone(), got[0].ts), (0x1200FD01, true, false, vec![1, 2, 3], 1.5));
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn at_parser_resyncs_and_handles_split_input() {
+        // データ内に "AT\r\n" を含むフレームと、前後のゴミ
+        let a = encode_at(&Frame::new(0x0F00FD7F, true, vec![0x41, 0x54, 0x0D, 0x0A, 0, 0, 0, 0])).unwrap();
+        let b = encode_at(&Frame::new(0x123, false, vec![])).unwrap();
+        let mut stream = b"OK\r\nxx A".to_vec();
+        stream.extend(&a);
+        stream.extend([0x00, 0x41]);
+        stream.extend(&b);
+        let mut buf = Vec::new();
+        let mut out = vec![];
+        for chunk in stream.chunks(3) {
+            buf.extend_from_slice(chunk);
+            out.extend(parse_at(&mut buf, 0.0));
+        }
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!((out[0].id, out[0].data.len()), (0x0F00FD7F, 8));
+        assert_eq!(out[0].data[..4], [0x41, 0x54, 0x0D, 0x0A]);
+        assert_eq!((out[1].id, out[1].ext), (0x123, false));
+
+        let mut r = Frame::new(0x7FF, false, vec![]);
+        r.rtr = true;
+        r.dlc = 4;
+        let mut buf = encode_at(&r).unwrap();
+        let g = parse_at(&mut buf, 0.0);
+        assert_eq!((g[0].rtr, g[0].dlc, g[0].id), (true, 4, 0x7FF));
+        assert!(encode_at(&Frame::new(0x2000_0000, true, vec![])).is_err());
     }
 }

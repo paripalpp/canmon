@@ -1,5 +1,6 @@
 mod app;
 mod can;
+mod fw;
 mod preset;
 mod proto;
 mod ui;
@@ -15,12 +16,20 @@ use std::time::{Duration, Instant};
 #[command(version)]
 struct Args {
     /// SocketCANインターフェース名 (例: can0, vcan0)。省略するとプリセット、それも無ければデモ信号。
-    #[arg(conflicts_with = "canable")]
+    #[arg(conflicts_with_all = ["canable", "robstride_usb"])]
     interface: Option<String>,
 
     /// slcanファームの CANable をシリアルデバイスで直接指定 (例: --canable=/dev/ttyACM0)
-    #[arg(long, value_name = "DEVICE")]
+    #[arg(long, value_name = "DEVICE", conflicts_with = "robstride_usb")]
     canable: Option<String>,
+
+    /// RobStride 公式 USB-CAN アダプタをシリアルデバイスで指定 (例: --robstride-usb=/dev/ttyUSB0)
+    #[arg(long, value_name = "DEVICE")]
+    robstride_usb: Option<String>,
+
+    /// --robstride-usb のシリアル速度 [bps] (既定 921600)
+    #[arg(long, value_name = "BPS")]
+    serial_baud: Option<u32>,
 
     /// --canable 使用時のビットレート [bps] (既定: プリセット、無ければ500000)
     #[arg(long)]
@@ -81,16 +90,21 @@ fn main() -> Result<()> {
     };
 
     // 接続先: コマンドライン > プリセット > デモ
-    let cli_src = args.canable.is_some() || args.interface.is_some();
-    let (canable, interface) = if cli_src {
-        (args.canable.clone(), args.interface.clone())
+    let cli_src = args.canable.is_some() || args.interface.is_some() || args.robstride_usb.is_some();
+    let (canable, interface, robstride_usb) = if cli_src {
+        (args.canable.clone(), args.interface.clone(), args.robstride_usb.clone())
     } else {
-        (pre.canable.clone(), pre.interface.clone())
+        (pre.canable.clone(), pre.interface.clone(), pre.robstride_usb.clone())
     };
+    let serial_baud = args.serial_baud.or(pre.serial_baud);
     let bitrate = args.bitrate.or(pre.bitrate);
 
     let start = Instant::now();
     let (src, name) = match (&canable, &interface) {
+        _ if robstride_usb.is_some() => {
+            let dev = robstride_usb.clone().unwrap();
+            (can::Source::At(dev.clone(), serial_baud.unwrap_or(921_600)), dev)
+        }
         (Some(dev), _) => (can::Source::Canable(dev.clone(), bitrate.unwrap_or(500_000)), dev.clone()),
         (None, Some(i)) => (can::Source::Socket(i.clone()), i.clone()),
         (None, None) => (can::Source::Demo, "demo".into()),
@@ -98,11 +112,12 @@ fn main() -> Result<()> {
     let (rx, bus) = can::spawn(src, start)?;
     let mut app = App::new(name, bus, rx, start);
     app.bitrate = match (&canable, &interface) {
+        _ if robstride_usb.is_some() => None,
         (Some(_), _) => Some(bitrate.unwrap_or(500_000)),
         (None, Some(i)) => can::socket_bitrate(i),
         _ => None,
     };
-    app.conn = preset::Preset { interface, canable, bitrate, ..Default::default() };
+    app.conn = preset::Preset { interface, canable, robstride_usb, serial_baud, bitrate, ..Default::default() };
     app.preset_name = pname;
     app.protos = protos;
 
@@ -137,10 +152,16 @@ fn main() -> Result<()> {
 }
 
 fn run(term: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
+    let mut drawn = Instant::now() - Duration::from_secs(1);
     while !app.quit {
         app.tick();
-        term.draw(|f| ui::draw(f, app))?;
-        if event::poll(Duration::from_millis(30))?
+        // FW更新中は ACK を待つたびに画面更新で止まらないよう、描画を間引いて高速にループする
+        let busy = app.fw_running();
+        if !busy || drawn.elapsed() >= Duration::from_millis(80) {
+            term.draw(|f| ui::draw(f, app))?;
+            drawn = Instant::now();
+        }
+        if event::poll(Duration::from_millis(if busy { 1 } else { 30 }))?
             && let Event::Key(k) = event::read()?
             && k.kind == KeyEventKind::Press
         {
@@ -183,6 +204,21 @@ fn on_key(app: &mut App, k: KeyEvent) {
                     InputKind::TxAdd => app.add_tx(&text),
                     InputKind::DevAdd => app.add_device(&text),
                     InputKind::DevProto => app.set_device_protocol(&text),
+                    InputKind::FwFile => {
+                        app.fw_path = text.trim().to_string();
+                        app.fw_confirm = false;
+                    }
+                    InputKind::FwTarget | InputKind::FwHost => match App::parse_id8(&text) {
+                        Some(v) => {
+                            if kind == InputKind::FwTarget {
+                                app.fw_target = v;
+                            } else {
+                                app.fw_host = v;
+                            }
+                            app.fw_confirm = false;
+                        }
+                        None => app.status = "0..255 (または 0x00..0xFF) で入力してください".into(),
+                    },
                     InputKind::TxEdit => app.replace_tx(app.tx_sel, &text),
                     InputKind::Protocol => app.set_protocol(&text),
                     InputKind::Bitrate => app.set_bitrate(&text),
@@ -196,7 +232,41 @@ fn on_key(app: &mut App, k: KeyEvent) {
 
     let page = 20;
     match k.code {
-        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('q') => {
+            if app.fw_running() {
+                app.status = "FW更新中は終了できません。中止するなら FW Update タブで Esc".into();
+            } else {
+                app.quit = true;
+            }
+        }
+        KeyCode::Char('5') => app.tab = Tab::Fw,
+        KeyCode::Esc if app.tab == Tab::Fw => {
+            if app.fw_running() {
+                app.fw_abort();
+                app.status = "FW更新を中止しました (モータは更新途中の状態のままです。再度更新してください)".into();
+            } else {
+                app.fw_confirm = false;
+                app.status.clear();
+            }
+        }
+        KeyCode::Char('f') if app.tab == Tab::Fw && !app.fw_running() => {
+            app.mode = Mode::Input(InputKind::FwFile, app.fw_path.clone());
+        }
+        KeyCode::Char('i') if app.tab == Tab::Fw && !app.fw_running() => {
+            app.mode = Mode::Input(InputKind::FwTarget, app.fw_target.to_string());
+        }
+        KeyCode::Char('H') if app.tab == Tab::Fw && !app.fw_running() => {
+            app.mode = Mode::Input(InputKind::FwHost, format!("0x{:X}", app.fw_host));
+        }
+        KeyCode::Enter if app.tab == Tab::Fw && !app.fw_running() => {
+            if app.fw_confirm {
+                app.fw_start();
+            } else if app.fw_path.trim().is_empty() {
+                app.status = "ファームウェアのファイルを指定してください (f)".into();
+            } else {
+                app.fw_confirm = true;
+            }
+        }
         KeyCode::Tab | KeyCode::Right => switch_tab(app, 1),
         KeyCode::BackTab | KeyCode::Left => switch_tab(app, -1),
         KeyCode::Char('1') => app.tab = Tab::Trace,
@@ -326,6 +396,7 @@ fn nav(app: &mut App, delta: i64) {
         }
         Tab::Messages => app.msg_sel = apply(app.msg_sel, app.msgs.len().saturating_sub(1)),
         Tab::Transmit => app.tx_sel = apply(app.tx_sel, app.tx_jobs.len().saturating_sub(1)),
+        Tab::Fw => {}
         Tab::Devices => {
             if app.dev_focus_actions {
                 let n = app.sel_device().map(|d| app.protos[d.proto].actions.len()).unwrap_or(0);

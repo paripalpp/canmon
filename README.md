@@ -6,6 +6,7 @@ ratatui製のCANモニタ (Cangaroo風)。
 cargo run --release              # デモ信号
 cargo run --release -- can0      # SocketCAN (vcan0 も可)
 cargo run --release -- --canable=/dev/ttyACM0 --bitrate=500000   # CANable (slcanファーム) を直接指定
+cargo run --release -- --robstride-usb=/dev/ttyUSB0                # RobStride 公式 USB-CAN アダプタ (シリアル 921600bps)
 ```
 
 仮想CANで試す:
@@ -48,6 +49,27 @@ Transmit 画面で行を選んで `e`。有効なプロトコルの定義に合�
 
 周期実行は Transmit タブのジョブとして並ぶので、そこで確認・停止・編集できます。指令値を再度 `Enter` で開くと、実行中の値が初期値として入るので、そのまま調整できます。
 
+## RobStride 公式 USB-CAN アダプタ
+
+`--robstride-usb=/dev/ttyUSB0` で指定します (シリアル速度は `--serial-baud`、既定 921600)。フレームは `41 54 | (拡張ID<<3 | 0x04) 4バイト大エンディアン | DLC | データ | 0D 0A` の形式で、RobStride 公式の変換ツール (CAN-USB-data-conversion) のソースを元にしています。プリセットにも保存されます。
+
+- 実機では未検証です。受信だけ先に試すのが安全です (Trace にフレームが出れば形式は合っています)。
+- CAN 側のビットレートの設定方法が不明なため、`b` キーでの変更はできません (アダプタ側の設定に従います)。
+- 標準ID (11bit) と RTR の扱いは慣例からの推定です。RobStride の操作は拡張IDのみなので影響しません。
+
+## FW Update タブ (RobStride OTA)
+
+CAN 経由で RobStride モータのファームウェアを書き換えます。手順は公式の OTA.py（RobStride/Product_Information の OTA フォルダ）に従っています（UID 取得 → START → INFO → 8バイトずつ転送 → END。各段で ACK 待ち、タイムアウトは 2 秒×3 回、再送要求にも対応）。
+
+| キー | 内容 |
+|---|---|
+| `f` | ファームウェア (.bin、最大 512KB) のパス |
+| `i` / `H` | 更新するモータの ID / ホスト ID (既定 0xFD) |
+| `Enter` | 更新開始 (確認の表示が出るので、もう一度 `Enter`) |
+| `Esc` | 更新の中止 (中止するとモータは更新途中の状態になるので、再度更新が必要) |
+
+更新中は周期送信を止め、`q` での終了も無効になります。データ転送フレームは Trace / Messages に載せません。ビットレートは機種に合わせて (通常 1Mbps)。**書き換えに失敗するとモータが起動しなくなることがあります。**
+
 ## プリセット
 
 接続先・ビットレート・フィルタ・送信ジョブを `~/.config/canmon/presets/<name>.toml` に保存できます。
@@ -64,7 +86,7 @@ canmon can1 -p bench        # コマンドライン指定 (接続先/--bitrate) 
 
 | キー | 動作 |
 |---|---|
-| ← → / Tab / 1-4 | Trace / Messages / Devices / Transmit を切替 (← → は循環) |
+| ← → / Tab / 1-5 | Trace / Messages / Devices / Transmit / FW Update を切替 (← → は循環) |
 | p / c | 一時停止 / クリア |
 | / | フィルタ (例 `100-1FF,!123`, 16進) |
 | b | ビットレート設定 (`500000` `250k` `1M`) |
