@@ -1,0 +1,497 @@
+# ODrive "CAN Simple" プロトコル — ファームウェア 0.6.x (ODrive Pro / S1 / Micro)
+# 出典: docs.odriverobotics.com (can-protocol / can-guide / API reference)
+# ID(11bit) = node_id(6bit) << 5 | cmd_id(5bit)。全て リトルエンディアン。
+# 要求は RTR フレーム (Get_*) で送られる。canmon は RTR/空フレームはデコードしない。
+# ★ 0.5.x ではコマンドIDの意味が一部違う → 古いファームは --protocol odrive-0.5
+# 未確認: Set_Input_Pos の vel_ff/torque_ff の実スケール, 0.6 の Control/Input_Mode 値 (0.5.6 DBC 由来),
+#         ODrive.Error の一部ビット (CONTROL_ITERATION_MISSED 等) は番号不明のため "0xN?" と表示される。
+
+[protocol]
+name = "odrive"
+description = "ODrive CAN Simple, fw 0.6.x (11bit: node<<5|cmd)"
+extended = false
+
+[protocol.id_fields]
+node = "10:5"
+cmd = "4:0"
+
+[[message]]
+name = "Get_Version"
+description = "ODrive→ホスト"
+when = { cmd = 0 }
+
+[[message.signal]]
+name = "protocol_version"
+start = 0
+len = 8
+
+[[message.signal]]
+name = "hw_major"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "hw_minor"
+start = 16
+len = 8
+
+[[message.signal]]
+name = "hw_variant"
+start = 24
+len = 8
+
+[[message.signal]]
+name = "fw_major"
+start = 32
+len = 8
+
+[[message.signal]]
+name = "fw_minor"
+start = 40
+len = 8
+
+[[message.signal]]
+name = "fw_revision"
+start = 48
+len = 8
+
+[[message.signal]]
+name = "fw_unreleased"
+start = 56
+len = 8
+
+[[message]]
+name = "Heartbeat"
+description = "ODrive→ホスト (既定100ms周期)"
+when = { cmd = 1 }
+
+[[message.signal]]
+name = "axis_error"
+start = 0
+len = 32
+flags = { "0" = "INITIALIZING", "1" = "SYSTEM_LEVEL", "2" = "TIMING_ERROR", "3" = "MISSING_ESTIMATE", "4" = "BAD_CONFIG", "5" = "DRV_FAULT", "6" = "MISSING_INPUT", "8" = "DC_BUS_OVER_VOLTAGE", "9" = "DC_BUS_UNDER_VOLTAGE", "10" = "DC_BUS_OVER_CURRENT", "11" = "DC_BUS_OVER_REGEN_CURRENT", "12" = "CURRENT_LIMIT_VIOLATION", "13" = "MOTOR_OVER_TEMP", "14" = "INVERTER_OVER_TEMP", "15" = "VELOCITY_LIMIT_VIOLATION", "16" = "POSITION_LIMIT_VIOLATION", "17" = "REQUESTED_CURRENT_TOO_HIGH", "24" = "WATCHDOG_TIMER_EXPIRED", "25" = "ESTOP_REQUESTED", "26" = "SPINOUT_DETECTED", "27" = "BRAKE_RESISTOR_DISARMED", "28" = "THERMISTOR_DISCONNECTED", "30" = "CALIBRATION_ERROR" }
+
+[[message.signal]]
+name = "axis_state"
+start = 32
+len = 8
+values = { "0" = "UNDEFINED", "1" = "IDLE", "2" = "STARTUP_SEQUENCE", "3" = "FULL_CALIBRATION_SEQUENCE", "4" = "MOTOR_CALIBRATION", "6" = "ENCODER_INDEX_SEARCH", "7" = "ENCODER_OFFSET_CALIBRATION", "8" = "CLOSED_LOOP_CONTROL", "9" = "LOCKIN_SPIN", "10" = "ENCODER_DIR_FIND", "11" = "HOMING", "12" = "ENCODER_HALL_POLARITY_CALIBRATION", "13" = "ENCODER_HALL_PHASE_CALIBRATION", "14" = "ANTICOGGING_CALIBRATION", "15" = "HARMONIC_CALIBRATION", "16" = "HARMONIC_CALIBRATION_COMMUTATION" }
+
+[[message.signal]]
+name = "procedure_result"
+start = 40
+len = 8
+values = { "0" = "SUCCESS", "1" = "BUSY", "2" = "CANCELLED", "3" = "DISARMED", "4" = "NO_RESPONSE", "5" = "POLE_PAIR_CPR_MISMATCH", "6" = "PHASE_RESISTANCE_OUT_OF_RANGE", "7" = "PHASE_INDUCTANCE_OUT_OF_RANGE", "8" = "UNBALANCED_PHASES", "9" = "INVALID_MOTOR_TYPE", "10" = "ILLEGAL_HALL_STATE", "11" = "TIMEOUT", "12" = "HOMING_WITHOUT_ENDSTOP", "13" = "INVALID_STATE", "14" = "NOT_CALIBRATED", "15" = "NOT_CONVERGING", "16" = "REQUESTED_CURRENT_TOO_HIGH" }
+
+[[message.signal]]
+name = "trajectory_done"
+start = 48
+len = 8
+type = "bool"
+
+[[message]]
+name = "Estop"
+description = "ホスト→ODrive"
+when = { cmd = 2 }
+
+[[message]]
+name = "Get_Error"
+description = "ODrive→ホスト"
+when = { cmd = 3 }
+
+[[message.signal]]
+name = "active_errors"
+start = 0
+len = 32
+flags = { "0" = "INITIALIZING", "1" = "SYSTEM_LEVEL", "2" = "TIMING_ERROR", "3" = "MISSING_ESTIMATE", "4" = "BAD_CONFIG", "5" = "DRV_FAULT", "6" = "MISSING_INPUT", "8" = "DC_BUS_OVER_VOLTAGE", "9" = "DC_BUS_UNDER_VOLTAGE", "10" = "DC_BUS_OVER_CURRENT", "11" = "DC_BUS_OVER_REGEN_CURRENT", "12" = "CURRENT_LIMIT_VIOLATION", "13" = "MOTOR_OVER_TEMP", "14" = "INVERTER_OVER_TEMP", "15" = "VELOCITY_LIMIT_VIOLATION", "16" = "POSITION_LIMIT_VIOLATION", "17" = "REQUESTED_CURRENT_TOO_HIGH", "24" = "WATCHDOG_TIMER_EXPIRED", "25" = "ESTOP_REQUESTED", "26" = "SPINOUT_DETECTED", "27" = "BRAKE_RESISTOR_DISARMED", "28" = "THERMISTOR_DISCONNECTED", "30" = "CALIBRATION_ERROR" }
+
+[[message.signal]]
+name = "disarm_reason"
+start = 32
+len = 32
+flags = { "0" = "INITIALIZING", "1" = "SYSTEM_LEVEL", "2" = "TIMING_ERROR", "3" = "MISSING_ESTIMATE", "4" = "BAD_CONFIG", "5" = "DRV_FAULT", "6" = "MISSING_INPUT", "8" = "DC_BUS_OVER_VOLTAGE", "9" = "DC_BUS_UNDER_VOLTAGE", "10" = "DC_BUS_OVER_CURRENT", "11" = "DC_BUS_OVER_REGEN_CURRENT", "12" = "CURRENT_LIMIT_VIOLATION", "13" = "MOTOR_OVER_TEMP", "14" = "INVERTER_OVER_TEMP", "15" = "VELOCITY_LIMIT_VIOLATION", "16" = "POSITION_LIMIT_VIOLATION", "17" = "REQUESTED_CURRENT_TOO_HIGH", "24" = "WATCHDOG_TIMER_EXPIRED", "25" = "ESTOP_REQUESTED", "26" = "SPINOUT_DETECTED", "27" = "BRAKE_RESISTOR_DISARMED", "28" = "THERMISTOR_DISCONNECTED", "30" = "CALIBRATION_ERROR" }
+
+[[message]]
+name = "RxSdo"
+description = "ホスト→ODrive: エンドポイント読み書き (ID番号は flat_endpoints.json 依存)"
+when = { cmd = 4 }
+
+[[message.signal]]
+name = "opcode"
+start = 0
+len = 8
+values = { "0" = "read", "1" = "write" }
+
+[[message.signal]]
+name = "endpoint_id"
+start = 8
+len = 16
+format = "hex"
+
+[[message.signal]]
+name = "value_u32"
+start = 32
+len = 32
+format = "hex"
+
+[[message.signal]]
+name = "value_f32"
+start = 32
+len = 32
+type = "f"
+
+[[message]]
+name = "TxSdo"
+description = "ODrive→ホスト: SDO応答"
+when = { cmd = 5 }
+
+[[message.signal]]
+name = "endpoint_id"
+start = 8
+len = 16
+format = "hex"
+
+[[message.signal]]
+name = "value_u32"
+start = 32
+len = 32
+format = "hex"
+
+[[message.signal]]
+name = "value_f32"
+start = 32
+len = 32
+type = "f"
+
+[[message]]
+name = "Address"
+description = "ノードID割当/探索 (双方向)"
+when = { cmd = 6 }
+
+[[message.signal]]
+name = "node_id"
+start = 0
+len = 8
+
+[[message.signal]]
+name = "serial_number"
+start = 8
+len = 48
+format = "hex"
+
+[[message.signal]]
+name = "connection_id"
+start = 56
+len = 8
+
+[[message]]
+name = "Set_Axis_State"
+description = "ホスト→ODrive"
+when = { cmd = 7 }
+
+[[message.signal]]
+name = "requested_state"
+start = 0
+len = 32
+values = { "0" = "UNDEFINED", "1" = "IDLE", "2" = "STARTUP_SEQUENCE", "3" = "FULL_CALIBRATION_SEQUENCE", "4" = "MOTOR_CALIBRATION", "6" = "ENCODER_INDEX_SEARCH", "7" = "ENCODER_OFFSET_CALIBRATION", "8" = "CLOSED_LOOP_CONTROL", "9" = "LOCKIN_SPIN", "10" = "ENCODER_DIR_FIND", "11" = "HOMING", "12" = "ENCODER_HALL_POLARITY_CALIBRATION", "13" = "ENCODER_HALL_PHASE_CALIBRATION", "14" = "ANTICOGGING_CALIBRATION", "15" = "HARMONIC_CALIBRATION", "16" = "HARMONIC_CALIBRATION_COMMUTATION" }
+
+[[message]]
+name = "Get_Encoder_Estimates"
+description = "ODrive→ホスト (既定10ms周期)"
+when = { cmd = 9 }
+
+[[message.signal]]
+name = "pos_estimate"
+start = 0
+len = 32
+type = "f"
+unit = "rev"
+
+[[message.signal]]
+name = "vel_estimate"
+start = 32
+len = 32
+type = "f"
+unit = "rev/s"
+
+[[message]]
+name = "Set_Controller_Mode"
+when = { cmd = 11 }
+
+[[message.signal]]
+name = "control_mode"
+start = 0
+len = 32
+values = { "0" = "VOLTAGE_CONTROL", "1" = "TORQUE_CONTROL", "2" = "VELOCITY_CONTROL", "3" = "POSITION_CONTROL" }
+
+[[message.signal]]
+name = "input_mode"
+start = 32
+len = 32
+values = { "0" = "INACTIVE", "1" = "PASSTHROUGH", "2" = "VEL_RAMP", "3" = "POS_FILTER", "4" = "MIX_CHANNELS", "5" = "TRAP_TRAJ", "6" = "TORQUE_RAMP", "7" = "MIRROR", "8" = "TUNING" }
+
+[[message]]
+name = "Set_Input_Pos"
+description = "vel_ff/torque_ff は 0.001 単位 (input_*_scale で除される解釈、未確認)"
+when = { cmd = 12 }
+
+[[message.signal]]
+name = "input_pos"
+start = 0
+len = 32
+type = "f"
+unit = "rev"
+
+[[message.signal]]
+name = "vel_ff"
+start = 32
+len = 16
+type = "i"
+scale = 0.001
+unit = "rev/s"
+
+[[message.signal]]
+name = "torque_ff"
+start = 48
+len = 16
+type = "i"
+scale = 0.001
+unit = "Nm"
+
+[[message]]
+name = "Set_Input_Vel"
+when = { cmd = 13 }
+
+[[message.signal]]
+name = "input_vel"
+start = 0
+len = 32
+type = "f"
+unit = "rev/s"
+
+[[message.signal]]
+name = "torque_ff"
+start = 32
+len = 32
+type = "f"
+unit = "Nm"
+
+[[message]]
+name = "Set_Input_Torque"
+when = { cmd = 14 }
+
+[[message.signal]]
+name = "input_torque"
+start = 0
+len = 32
+type = "f"
+unit = "Nm"
+
+[[message]]
+name = "Set_Limits"
+when = { cmd = 15 }
+
+[[message.signal]]
+name = "velocity_limit"
+start = 0
+len = 32
+type = "f"
+unit = "rev/s"
+
+[[message.signal]]
+name = "current_limit"
+start = 32
+len = 32
+type = "f"
+unit = "A"
+
+[[message]]
+name = "Set_Traj_Vel_Limit"
+when = { cmd = 17 }
+
+[[message.signal]]
+name = "traj_vel_limit"
+start = 0
+len = 32
+type = "f"
+unit = "rev/s"
+
+[[message]]
+name = "Set_Traj_Accel_Limits"
+when = { cmd = 18 }
+
+[[message.signal]]
+name = "accel_limit"
+start = 0
+len = 32
+type = "f"
+unit = "rev/s^2"
+
+[[message.signal]]
+name = "decel_limit"
+start = 32
+len = 32
+type = "f"
+unit = "rev/s^2"
+
+[[message]]
+name = "Set_Traj_Inertia"
+when = { cmd = 19 }
+
+[[message.signal]]
+name = "inertia"
+start = 0
+len = 32
+type = "f"
+
+[[message]]
+name = "Get_Iq"
+when = { cmd = 20 }
+
+[[message.signal]]
+name = "iq_setpoint"
+start = 0
+len = 32
+type = "f"
+unit = "A"
+
+[[message.signal]]
+name = "iq_measured"
+start = 32
+len = 32
+type = "f"
+unit = "A"
+
+[[message]]
+name = "Get_Temperature"
+when = { cmd = 21 }
+
+[[message.signal]]
+name = "fet_temperature"
+start = 0
+len = 32
+type = "f"
+unit = "degC"
+
+[[message.signal]]
+name = "motor_temperature"
+start = 32
+len = 32
+type = "f"
+unit = "degC"
+
+[[message]]
+name = "Reboot"
+when = { cmd = 22 }
+
+[[message.signal]]
+name = "action"
+start = 0
+len = 8
+values = { "0" = "reboot", "1" = "save_config", "2" = "erase_config", "3" = "enter_dfu" }
+
+[[message]]
+name = "Get_Bus_Voltage_Current"
+when = { cmd = 23 }
+
+[[message.signal]]
+name = "bus_voltage"
+start = 0
+len = 32
+type = "f"
+unit = "V"
+
+[[message.signal]]
+name = "bus_current"
+start = 32
+len = 32
+type = "f"
+unit = "A"
+
+[[message]]
+name = "Clear_Errors"
+when = { cmd = 24 }
+
+[[message.signal]]
+name = "identify"
+start = 0
+len = 8
+type = "bool"
+
+[[message]]
+name = "Set_Absolute_Position"
+when = { cmd = 25 }
+
+[[message.signal]]
+name = "position"
+start = 0
+len = 32
+type = "f"
+unit = "rev"
+
+[[message]]
+name = "Set_Pos_Gain"
+when = { cmd = 26 }
+
+[[message.signal]]
+name = "pos_gain"
+start = 0
+len = 32
+type = "f"
+
+[[message]]
+name = "Set_Vel_Gains"
+when = { cmd = 27 }
+
+[[message.signal]]
+name = "vel_gain"
+start = 0
+len = 32
+type = "f"
+
+[[message.signal]]
+name = "vel_integrator_gain"
+start = 32
+len = 32
+type = "f"
+
+[[message]]
+name = "Get_Torques"
+when = { cmd = 28 }
+
+[[message.signal]]
+name = "torque_target"
+start = 0
+len = 32
+type = "f"
+unit = "Nm"
+
+[[message.signal]]
+name = "torque_estimate"
+start = 32
+len = 32
+type = "f"
+unit = "Nm"
+
+[[message]]
+name = "Get_Powers"
+when = { cmd = 29 }
+
+[[message.signal]]
+name = "electrical_power"
+start = 0
+len = 32
+type = "f"
+unit = "W"
+
+[[message.signal]]
+name = "mechanical_power"
+start = 32
+len = 32
+type = "f"
+unit = "W"
+
+[[message]]
+name = "Enter_DFU_Mode"
+when = { cmd = 31 }
+

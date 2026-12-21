@@ -1,0 +1,393 @@
+# ODrive "CAN Simple" プロトコル — ファームウェア 0.5.x (ODrive v3.x)
+# 出典: docs.odriverobotics.com/v/0.5.6/can-protocol, tools/odrive-cansimple.dbc (0.5.6)
+# ID(11bit) = node_id(6bit) << 5 | cmd_id(5bit)。全て リトルエンディアン。
+# 0.6.x とは 0x03-0x06, 0x15-0x1D などの意味が違う。Heartbeat のエラーフラグ構造も違う。
+
+[protocol]
+name = "odrive-0.5"
+description = "ODrive CAN Simple, fw 0.5.x (11bit: node<<5|cmd)"
+extended = false
+
+[protocol.id_fields]
+node = "10:5"
+cmd = "4:0"
+
+[[message]]
+name = "Heartbeat"
+when = { cmd = 1 }
+
+[[message.signal]]
+name = "axis_error"
+start = 0
+len = 32
+flags = { "0" = "INVALID_STATE", "6" = "MOTOR_FAILED", "7" = "SENSORLESS_ESTIMATOR_FAILED", "8" = "ENCODER_FAILED", "9" = "CONTROLLER_FAILED", "11" = "WATCHDOG_TIMER_EXPIRED", "12" = "MIN_ENDSTOP_PRESSED", "13" = "MAX_ENDSTOP_PRESSED", "14" = "ESTOP_REQUESTED", "17" = "HOMING_WITHOUT_ENDSTOP", "18" = "OVER_TEMP", "19" = "UNKNOWN_POSITION" }
+
+[[message.signal]]
+name = "axis_state"
+start = 32
+len = 8
+values = { "0" = "UNDEFINED", "1" = "IDLE", "2" = "STARTUP_SEQUENCE", "3" = "FULL_CALIBRATION_SEQUENCE", "4" = "MOTOR_CALIBRATION", "6" = "ENCODER_INDEX_SEARCH", "7" = "ENCODER_OFFSET_CALIBRATION", "8" = "CLOSED_LOOP_CONTROL", "9" = "LOCKIN_SPIN", "10" = "ENCODER_DIR_FIND", "11" = "HOMING", "12" = "ENCODER_HALL_POLARITY_CALIBRATION", "13" = "ENCODER_HALL_PHASE_CALIBRATION", "14" = "ANTICOGGING_CALIBRATION", "15" = "HARMONIC_CALIBRATION", "16" = "HARMONIC_CALIBRATION_COMMUTATION" }
+
+[[message.signal]]
+name = "motor_error_flag"
+start = 40
+len = 1
+type = "bool"
+
+[[message.signal]]
+name = "encoder_error_flag"
+start = 48
+len = 1
+type = "bool"
+
+[[message.signal]]
+name = "controller_error_flag"
+start = 56
+len = 1
+type = "bool"
+
+[[message.signal]]
+name = "trajectory_done"
+start = 63
+len = 1
+type = "bool"
+
+[[message]]
+name = "Estop"
+when = { cmd = 2 }
+
+[[message]]
+name = "Get_Motor_Error"
+when = { cmd = 3 }
+
+[[message.signal]]
+name = "motor_error"
+start = 0
+len = 64
+format = "hex"
+
+[[message]]
+name = "Get_Encoder_Error"
+when = { cmd = 4 }
+
+[[message.signal]]
+name = "encoder_error"
+start = 0
+len = 32
+flags = { "0" = "UNSTABLE_GAIN", "1" = "CPR_POLEPAIRS_MISMATCH", "2" = "NO_RESPONSE", "3" = "UNSUPPORTED_ENCODER_MODE", "4" = "ILLEGAL_HALL_STATE", "5" = "INDEX_NOT_FOUND_YET", "6" = "ABS_SPI_TIMEOUT", "7" = "ABS_SPI_COM_FAIL", "8" = "ABS_SPI_NOT_READY", "9" = "HALL_NOT_CALIBRATED_YET" }
+
+[[message]]
+name = "Get_Sensorless_Error"
+when = { cmd = 5 }
+
+[[message.signal]]
+name = "sensorless_error"
+start = 0
+len = 32
+flags = { "0" = "UNSTABLE_GAIN", "1" = "UNKNOWN_CURRENT_MEASUREMENT" }
+
+[[message]]
+name = "Set_Axis_Node_ID"
+when = { cmd = 6 }
+
+[[message.signal]]
+name = "node_id"
+start = 0
+len = 32
+
+[[message]]
+name = "Set_Axis_Requested_State"
+when = { cmd = 7 }
+
+[[message.signal]]
+name = "requested_state"
+start = 0
+len = 32
+values = { "0" = "UNDEFINED", "1" = "IDLE", "2" = "STARTUP_SEQUENCE", "3" = "FULL_CALIBRATION_SEQUENCE", "4" = "MOTOR_CALIBRATION", "6" = "ENCODER_INDEX_SEARCH", "7" = "ENCODER_OFFSET_CALIBRATION", "8" = "CLOSED_LOOP_CONTROL", "9" = "LOCKIN_SPIN", "10" = "ENCODER_DIR_FIND", "11" = "HOMING", "12" = "ENCODER_HALL_POLARITY_CALIBRATION", "13" = "ENCODER_HALL_PHASE_CALIBRATION", "14" = "ANTICOGGING_CALIBRATION", "15" = "HARMONIC_CALIBRATION", "16" = "HARMONIC_CALIBRATION_COMMUTATION" }
+
+[[message]]
+name = "Get_Encoder_Estimates"
+when = { cmd = 9 }
+
+[[message.signal]]
+name = "pos_estimate"
+start = 0
+len = 32
+type = "f"
+unit = "rev"
+
+[[message.signal]]
+name = "vel_estimate"
+start = 32
+len = 32
+type = "f"
+unit = "rev/s"
+
+[[message]]
+name = "Get_Encoder_Count"
+when = { cmd = 10 }
+
+[[message.signal]]
+name = "shadow_count"
+start = 0
+len = 32
+type = "i"
+
+[[message.signal]]
+name = "count_in_cpr"
+start = 32
+len = 32
+type = "i"
+
+[[message]]
+name = "Set_Controller_Modes"
+when = { cmd = 11 }
+
+[[message.signal]]
+name = "control_mode"
+start = 0
+len = 32
+values = { "0" = "VOLTAGE_CONTROL", "1" = "TORQUE_CONTROL", "2" = "VELOCITY_CONTROL", "3" = "POSITION_CONTROL" }
+
+[[message.signal]]
+name = "input_mode"
+start = 32
+len = 32
+values = { "0" = "INACTIVE", "1" = "PASSTHROUGH", "2" = "VEL_RAMP", "3" = "POS_FILTER", "4" = "MIX_CHANNELS", "5" = "TRAP_TRAJ", "6" = "TORQUE_RAMP", "7" = "MIRROR", "8" = "TUNING" }
+
+[[message]]
+name = "Set_Input_Pos"
+when = { cmd = 12 }
+
+[[message.signal]]
+name = "input_pos"
+start = 0
+len = 32
+type = "f"
+unit = "rev"
+
+[[message.signal]]
+name = "vel_ff"
+start = 32
+len = 16
+type = "i"
+scale = 0.001
+unit = "rev/s"
+
+[[message.signal]]
+name = "torque_ff"
+start = 48
+len = 16
+type = "i"
+scale = 0.001
+unit = "Nm"
+
+[[message]]
+name = "Set_Input_Vel"
+when = { cmd = 13 }
+
+[[message.signal]]
+name = "input_vel"
+start = 0
+len = 32
+type = "f"
+unit = "rev/s"
+
+[[message.signal]]
+name = "torque_ff"
+start = 32
+len = 32
+type = "f"
+unit = "Nm"
+
+[[message]]
+name = "Set_Input_Torque"
+when = { cmd = 14 }
+
+[[message.signal]]
+name = "input_torque"
+start = 0
+len = 32
+type = "f"
+unit = "Nm"
+
+[[message]]
+name = "Set_Limits"
+when = { cmd = 15 }
+
+[[message.signal]]
+name = "velocity_limit"
+start = 0
+len = 32
+type = "f"
+unit = "rev/s"
+
+[[message.signal]]
+name = "current_limit"
+start = 32
+len = 32
+type = "f"
+unit = "A"
+
+[[message]]
+name = "Start_Anticogging"
+when = { cmd = 16 }
+
+[[message]]
+name = "Set_Traj_Vel_Limit"
+when = { cmd = 17 }
+
+[[message.signal]]
+name = "traj_vel_limit"
+start = 0
+len = 32
+type = "f"
+unit = "rev/s"
+
+[[message]]
+name = "Set_Traj_Accel_Limits"
+when = { cmd = 18 }
+
+[[message.signal]]
+name = "accel_limit"
+start = 0
+len = 32
+type = "f"
+unit = "rev/s^2"
+
+[[message.signal]]
+name = "decel_limit"
+start = 32
+len = 32
+type = "f"
+unit = "rev/s^2"
+
+[[message]]
+name = "Set_Traj_Inertia"
+when = { cmd = 19 }
+
+[[message.signal]]
+name = "inertia"
+start = 0
+len = 32
+type = "f"
+
+[[message]]
+name = "Get_Iq"
+when = { cmd = 20 }
+
+[[message.signal]]
+name = "iq_setpoint"
+start = 0
+len = 32
+type = "f"
+unit = "A"
+
+[[message.signal]]
+name = "iq_measured"
+start = 32
+len = 32
+type = "f"
+unit = "A"
+
+[[message]]
+name = "Get_Sensorless_Estimates"
+when = { cmd = 21 }
+
+[[message.signal]]
+name = "pos_estimate"
+start = 0
+len = 32
+type = "f"
+unit = "rev"
+
+[[message.signal]]
+name = "vel_estimate"
+start = 32
+len = 32
+type = "f"
+unit = "rev/s"
+
+[[message]]
+name = "Reboot"
+when = { cmd = 22 }
+
+[[message]]
+name = "Get_Bus_Voltage_Current"
+when = { cmd = 23 }
+
+[[message.signal]]
+name = "bus_voltage"
+start = 0
+len = 32
+type = "f"
+unit = "V"
+
+[[message.signal]]
+name = "bus_current"
+start = 32
+len = 32
+type = "f"
+unit = "A"
+
+[[message]]
+name = "Clear_Errors"
+when = { cmd = 24 }
+
+[[message]]
+name = "Set_Linear_Count"
+when = { cmd = 25 }
+
+[[message.signal]]
+name = "count"
+start = 0
+len = 32
+type = "i"
+
+[[message]]
+name = "Set_Pos_Gain"
+when = { cmd = 26 }
+
+[[message.signal]]
+name = "pos_gain"
+start = 0
+len = 32
+type = "f"
+
+[[message]]
+name = "Set_Vel_Gains"
+when = { cmd = 27 }
+
+[[message.signal]]
+name = "vel_gain"
+start = 0
+len = 32
+type = "f"
+
+[[message.signal]]
+name = "vel_integrator_gain"
+start = 32
+len = 32
+type = "f"
+
+[[message]]
+name = "Get_ADC_Voltage"
+when = { cmd = 28 }
+
+[[message.signal]]
+name = "adc_voltage"
+start = 0
+len = 32
+type = "f"
+unit = "V"
+
+[[message]]
+name = "Get_Controller_Error"
+when = { cmd = 29 }
+
+[[message.signal]]
+name = "controller_error"
+start = 0
+len = 32
+flags = { "0" = "OVERSPEED", "1" = "INVALID_INPUT_MODE", "2" = "UNSTABLE_GAIN", "3" = "INVALID_MIRROR_AXIS", "4" = "INVALID_LOAD_ENCODER", "5" = "INVALID_ESTIMATE", "6" = "INVALID_CIRCULAR_RANGE", "7" = "SPINOUT_DETECTED" }
+

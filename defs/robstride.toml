@@ -1,0 +1,461 @@
+# RobStride (灵足时代) RS00-RS06 プライベートCANプロトコル (CAN 2.0B 拡張ID, DLC 8, 既定 1Mbps)
+# 出典: 公式ユーザーマニュアル (RobStride/Product_Information, CAN2.0) 第4章 と
+#       独立実装 robstride_ros2 の protocol.cpp / motor_profile.cpp の突き合わせ。
+# ID: bit28-24 = 通信タイプ, bit23-8 = データ領域2 (タイプごとに意味が変わる), bit7-0 = 宛先アドレス
+# モデルによって速度・トルク・Kp/Kd の範囲が違うので `--protocol robstride:rs03` のようにモデルを選ぶ。
+# 既知の未確定点 (実機/スニフで要確認):
+#   * タイプ23/24/25 の F_CMD の位置 (byte6 と仮定)
+#   * タイプ21 の故障値/警告値のバイト順 (リトルエンディアンと仮定)
+
+[protocol]
+name = "robstride"
+description = "RobStride RS00-RS06 private protocol (ext ID, type/area2/dest)"
+extended = true
+default_model = "rs00"
+
+[protocol.vars]
+pos_max = 12.566370614
+vel_max = 33.0
+tor_max = 14.0
+kp_max = 500.0
+kd_max = 5.0
+
+[protocol.id_fields]
+type = "28:24"
+dest = "7:0"
+
+[model.rs00]
+vel_max = 33.0
+tor_max = 14.0
+kp_max = 500.0
+kd_max = 5.0
+
+[model.rs01]
+vel_max = 44.0
+tor_max = 17.0
+kp_max = 500.0
+kd_max = 5.0
+
+[model.rs02]
+vel_max = 44.0
+tor_max = 17.0
+kp_max = 500.0
+kd_max = 5.0
+
+[model.rs03]
+vel_max = 20.0
+tor_max = 60.0
+kp_max = 5000.0
+kd_max = 100.0
+
+[model.rs04]
+vel_max = 15.0
+tor_max = 120.0
+kp_max = 5000.0
+kd_max = 100.0
+
+[model.rs05]
+vel_max = 50.0
+tor_max = 5.5
+kp_max = 500.0
+kd_max = 5.0
+
+[model.rs06]
+vel_max = 50.0
+tor_max = 36.0
+kp_max = 5000.0
+kd_max = 100.0
+
+[[message]]
+name = "DeviceID_Reply"
+description = "タイプ0の応答: 宛先0xFE (ブロードキャスト), データは64bit MCU UID"
+when = { type = 0, dest = 254 }
+
+[[message.signal]]
+name = "motor_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "uid"
+start = 0
+len = 64
+order = "be"
+format = "hex"
+
+[[message]]
+name = "GetDeviceID"
+description = "デバイスID取得要求"
+when = { type = 0 }
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message]]
+name = "MotionControl"
+description = "運動制御 (MIT風)。トルク指令はID内 bit23-8"
+when = { type = 1 }
+
+[[message.signal]]
+name = "torque_ff"
+from = "id"
+start = 8
+len = 16
+range = ["-tor_max", "tor_max"]
+unit = "Nm"
+
+[[message.signal]]
+name = "pos"
+start = 0
+len = 16
+order = "be"
+range = ["-pos_max", "pos_max"]
+unit = "rad"
+
+[[message.signal]]
+name = "vel"
+start = 16
+len = 16
+order = "be"
+range = ["-vel_max", "vel_max"]
+unit = "rad/s"
+
+[[message.signal]]
+name = "kp"
+start = 32
+len = 16
+order = "be"
+range = [0, "kp_max"]
+
+[[message.signal]]
+name = "kd"
+start = 48
+len = 16
+order = "be"
+range = [0, "kd_max"]
+
+[[message]]
+name = "Feedback"
+description = "モータ状態フィードバック (故障フラグ・モードはID内)"
+when = { type = 2 }
+
+[[message.signal]]
+name = "motor_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "mode"
+from = "id"
+start = 22
+len = 2
+values = { "0" = "Reset", "1" = "Cali", "2" = "Run" }
+
+[[message.signal]]
+name = "faults"
+from = "id"
+start = 16
+len = 6
+flags = { "0" = "under_voltage", "1" = "over_current", "2" = "over_temp", "3" = "encoder_fault", "4" = "stall_overload", "5" = "not_calibrated" }
+
+[[message.signal]]
+name = "angle"
+start = 0
+len = 16
+order = "be"
+range = ["-pos_max", "pos_max"]
+unit = "rad"
+
+[[message.signal]]
+name = "velocity"
+start = 16
+len = 16
+order = "be"
+range = ["-vel_max", "vel_max"]
+unit = "rad/s"
+
+[[message.signal]]
+name = "torque"
+start = 32
+len = 16
+order = "be"
+range = ["-tor_max", "tor_max"]
+unit = "Nm"
+
+[[message.signal]]
+name = "temp"
+start = 48
+len = 16
+order = "be"
+scale = 0.1
+unit = "degC"
+
+[[message]]
+name = "Enable"
+description = "運転有効化"
+when = { type = 3 }
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message]]
+name = "Stop"
+description = "停止 (byte0=1 で故障クリア)"
+when = { type = 4 }
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "clear_fault"
+start = 0
+len = 8
+type = "bool"
+
+[[message]]
+name = "SetZero"
+description = "機械零点を現在位置に設定"
+when = { type = 6 }
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message]]
+name = "SetCanId"
+description = "モータのCAN IDを変更"
+when = { type = 7 }
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "new_id"
+from = "id"
+start = 16
+len = 8
+
+[[message]]
+name = "ReadParam"
+description = "パラメータ読出し (要求: src=ホスト, 応答: src=モータ, status付き)"
+when = { type = 17 }
+
+[[message.signal]]
+name = "src_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "status"
+from = "id"
+start = 16
+len = 8
+values = { "0" = "OK", "1" = "FAIL" }
+
+[[message.signal]]
+name = "index"
+start = 0
+len = 16
+values = { "0x7005" = "run_mode", "0x7006" = "iq_ref", "0x700a" = "spd_ref", "0x700b" = "limit_torque", "0x7010" = "cur_kp", "0x7011" = "cur_ki", "0x7014" = "cur_filt_gain", "0x7016" = "loc_ref", "0x7017" = "limit_spd", "0x7018" = "limit_cur", "0x7019" = "mechPos", "0x701a" = "iqf", "0x701b" = "mechVel", "0x701c" = "VBUS", "0x701e" = "loc_kp", "0x701f" = "spd_kp", "0x7020" = "spd_ki", "0x7021" = "spd_filt_gain", "0x7022" = "acc_rad", "0x7024" = "vel_max", "0x7025" = "acc_set", "0x7026" = "EPScan_time", "0x7028" = "canTimeout", "0x7029" = "zero_sta", "0x702a" = "damper", "0x702b" = "add_offset", "0x702c" = "alveolous_open", "0x702d" = "iq_test", "0x702e" = "dcc_set" }
+
+[[message.signal]]
+name = "value_f32"
+start = 32
+len = 32
+type = "f"
+
+[[message.signal]]
+name = "value_u32"
+start = 32
+len = 32
+format = "hex"
+
+[[message]]
+name = "WriteParam"
+description = "パラメータ書込み (RAMのみ。電源断で消える)"
+when = { type = 18 }
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "index"
+start = 0
+len = 16
+values = { "0x7005" = "run_mode", "0x7006" = "iq_ref", "0x700a" = "spd_ref", "0x700b" = "limit_torque", "0x7010" = "cur_kp", "0x7011" = "cur_ki", "0x7014" = "cur_filt_gain", "0x7016" = "loc_ref", "0x7017" = "limit_spd", "0x7018" = "limit_cur", "0x7019" = "mechPos", "0x701a" = "iqf", "0x701b" = "mechVel", "0x701c" = "VBUS", "0x701e" = "loc_kp", "0x701f" = "spd_kp", "0x7020" = "spd_ki", "0x7021" = "spd_filt_gain", "0x7022" = "acc_rad", "0x7024" = "vel_max", "0x7025" = "acc_set", "0x7026" = "EPScan_time", "0x7028" = "canTimeout", "0x7029" = "zero_sta", "0x702a" = "damper", "0x702b" = "add_offset", "0x702c" = "alveolous_open", "0x702d" = "iq_test", "0x702e" = "dcc_set" }
+
+[[message.signal]]
+name = "value_f32"
+start = 32
+len = 32
+type = "f"
+
+[[message.signal]]
+name = "value_u32"
+start = 32
+len = 32
+format = "hex"
+
+[[message]]
+name = "FaultFeedback"
+description = "故障フィードバック"
+when = { type = 21 }
+
+[[message.signal]]
+name = "motor_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "fault"
+start = 0
+len = 32
+flags = { "0" = "motor_over_temp", "1" = "driver_chip_fault", "2" = "under_voltage", "3" = "over_voltage", "4" = "phaseB_over_current", "5" = "phaseC_over_current", "7" = "encoder_not_calibrated", "8" = "hw_id_fault", "9" = "position_init_fault", "14" = "stall_overload", "16" = "phaseA_over_current" }
+
+[[message.signal]]
+name = "warning"
+start = 32
+len = 32
+flags = { "0" = "over_temp_warning" }
+
+[[message]]
+name = "SaveParams"
+description = "パラメータ保存"
+when = { type = 22 }
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message]]
+name = "SetBaud"
+description = "ボーレート変更 (再起動後に有効)。F_CMDの位置は要確認"
+when = { type = 23 }
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "baud"
+start = 48
+len = 8
+values = { "1" = "1M", "2" = "500K", "3" = "250K", "4" = "125K" }
+
+[[message]]
+name = "ActiveReportEnable"
+description = "自動レポートの有効化 (10ms周期)。F_CMDの位置は要確認"
+when = { type = 24 }
+match_data = "01 02 03 04 05 06"
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "enable"
+start = 48
+len = 8
+type = "bool"
+
+[[message]]
+name = "ActiveReport"
+description = "自動レポート (Feedbackと同じ構造)"
+when = { type = 24 }
+
+[[message.signal]]
+name = "motor_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "mode"
+from = "id"
+start = 22
+len = 2
+values = { "0" = "Reset", "1" = "Cali", "2" = "Run" }
+
+[[message.signal]]
+name = "faults"
+from = "id"
+start = 16
+len = 6
+flags = { "0" = "under_voltage", "1" = "over_current", "2" = "over_temp", "3" = "encoder_fault", "4" = "stall_overload", "5" = "not_calibrated" }
+
+[[message.signal]]
+name = "angle"
+start = 0
+len = 16
+order = "be"
+range = ["-pos_max", "pos_max"]
+unit = "rad"
+
+[[message.signal]]
+name = "velocity"
+start = 16
+len = 16
+order = "be"
+range = ["-vel_max", "vel_max"]
+unit = "rad/s"
+
+[[message.signal]]
+name = "torque"
+start = 32
+len = 16
+order = "be"
+range = ["-tor_max", "tor_max"]
+unit = "Nm"
+
+[[message.signal]]
+name = "temp"
+start = 48
+len = 16
+order = "be"
+scale = 0.1
+unit = "degC"
+
+[[message]]
+name = "ProtocolSwitch"
+description = "プロトコル切替 (再起動後に有効)。F_CMDの位置は要確認"
+when = { type = 25 }
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "protocol"
+start = 48
+len = 8
+values = { "0" = "private", "1" = "CANopen", "2" = "MIT" }
+

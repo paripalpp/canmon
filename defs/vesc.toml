@@ -1,0 +1,398 @@
+# VESC ネイティブ CAN プロトコル (vedderb/bldc: datatypes.h / comm/comm_can.c で確認)
+# 拡張ID: bit15-8 = CAN_PACKET_ID, bit7-0 = コントローラID (255 = ブロードキャスト)
+# ペイロードは全てビッグエンディアン・符号付き整数 (buffer_append_int16/32)。
+# STATUS 1-6 は設定で送信有無・周期が変わる。
+
+[protocol]
+name = "vesc"
+description = "VESC native CAN (ext ID: cmd<<8 | controller id, big-endian)"
+extended = true
+
+[protocol.id_fields]
+id = "7:0"
+cmd = "15:8"
+
+[[message]]
+name = "SET_DUTY"
+description = "デューティ指令"
+when = { cmd = 0 }
+
+[[message.signal]]
+name = "duty"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.00001
+
+[[message]]
+name = "SET_CURRENT"
+description = "電流指令 (6バイト時は off_delay 付き)"
+when = { cmd = 1 }
+
+[[message.signal]]
+name = "current"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.001
+unit = "A"
+
+[[message.signal]]
+name = "off_delay"
+start = 32
+len = 16
+order = "be"
+type = "i"
+scale = 0.001
+unit = "s"
+
+[[message]]
+name = "SET_CURRENT_BRAKE"
+description = "ブレーキ電流指令"
+when = { cmd = 2 }
+
+[[message.signal]]
+name = "current"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.001
+unit = "A"
+
+[[message]]
+name = "SET_RPM"
+description = "ERPM指令"
+when = { cmd = 3 }
+
+[[message.signal]]
+name = "erpm"
+start = 0
+len = 32
+order = "be"
+type = "i"
+unit = "erpm"
+
+[[message]]
+name = "SET_POS"
+description = "位置指令"
+when = { cmd = 4 }
+
+[[message.signal]]
+name = "pos"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.000001
+unit = "deg"
+
+[[message]]
+name = "SET_CURRENT_REL"
+description = "相対電流指令 (6バイト時は off_delay 付き)"
+when = { cmd = 10 }
+
+[[message.signal]]
+name = "current_rel"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.00001
+
+[[message.signal]]
+name = "off_delay"
+start = 32
+len = 16
+order = "be"
+type = "i"
+scale = 0.001
+unit = "s"
+
+[[message]]
+name = "SET_CURRENT_BRAKE_REL"
+description = "相対ブレーキ電流指令"
+when = { cmd = 11 }
+
+[[message.signal]]
+name = "current_rel"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.00001
+
+[[message]]
+name = "SET_CURRENT_HANDBRAKE"
+description = "ハンドブレーキ電流指令"
+when = { cmd = 12 }
+
+[[message.signal]]
+name = "current"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.001
+unit = "A"
+
+[[message]]
+name = "SET_CURRENT_HANDBRAKE_REL"
+description = "相対ハンドブレーキ電流指令"
+when = { cmd = 13 }
+
+[[message.signal]]
+name = "current_rel"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.00001
+
+[[message]]
+name = "STATUS_1"
+description = "回転数・電流・デューティ"
+when = { cmd = 9 }
+
+[[message.signal]]
+name = "erpm"
+start = 0
+len = 32
+order = "be"
+type = "i"
+unit = "erpm"
+
+[[message.signal]]
+name = "current"
+start = 32
+len = 16
+order = "be"
+type = "i"
+scale = 0.1
+unit = "A"
+
+[[message.signal]]
+name = "duty"
+start = 48
+len = 16
+order = "be"
+type = "i"
+scale = 0.001
+
+[[message]]
+name = "STATUS_2"
+description = "積算電流量"
+when = { cmd = 14 }
+
+[[message.signal]]
+name = "amp_hours"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.0001
+unit = "Ah"
+
+[[message.signal]]
+name = "amp_hours_charged"
+start = 32
+len = 32
+order = "be"
+type = "i"
+scale = 0.0001
+unit = "Ah"
+
+[[message]]
+name = "STATUS_3"
+description = "積算電力量"
+when = { cmd = 15 }
+
+[[message.signal]]
+name = "watt_hours"
+start = 0
+len = 32
+order = "be"
+type = "i"
+scale = 0.0001
+unit = "Wh"
+
+[[message.signal]]
+name = "watt_hours_charged"
+start = 32
+len = 32
+order = "be"
+type = "i"
+scale = 0.0001
+unit = "Wh"
+
+[[message]]
+name = "STATUS_4"
+description = "温度・入力電流・PID位置"
+when = { cmd = 16 }
+
+[[message.signal]]
+name = "temp_fet"
+start = 0
+len = 16
+order = "be"
+type = "i"
+scale = 0.1
+unit = "degC"
+
+[[message.signal]]
+name = "temp_motor"
+start = 16
+len = 16
+order = "be"
+type = "i"
+scale = 0.1
+unit = "degC"
+
+[[message.signal]]
+name = "current_in"
+start = 32
+len = 16
+order = "be"
+type = "i"
+scale = 0.1
+unit = "A"
+
+[[message.signal]]
+name = "pid_pos"
+start = 48
+len = 16
+order = "be"
+type = "i"
+scale = 0.02
+unit = "deg"
+
+[[message]]
+name = "STATUS_5"
+description = "タコメータ・入力電圧"
+when = { cmd = 27 }
+
+[[message.signal]]
+name = "tacho"
+start = 0
+len = 32
+order = "be"
+type = "i"
+
+[[message.signal]]
+name = "v_in"
+start = 32
+len = 16
+order = "be"
+type = "i"
+scale = 0.1
+unit = "V"
+
+[[message]]
+name = "STATUS_6"
+description = "ADC・PPM"
+when = { cmd = 58 }
+
+[[message.signal]]
+name = "adc1"
+start = 0
+len = 16
+order = "be"
+type = "i"
+scale = 0.001
+unit = "V"
+
+[[message.signal]]
+name = "adc2"
+start = 16
+len = 16
+order = "be"
+type = "i"
+scale = 0.001
+unit = "V"
+
+[[message.signal]]
+name = "adc3"
+start = 32
+len = 16
+order = "be"
+type = "i"
+scale = 0.001
+unit = "V"
+
+[[message.signal]]
+name = "ppm"
+start = 48
+len = 16
+order = "be"
+type = "i"
+scale = 0.001
+
+[[message]]
+name = "PING"
+description = "PING: data[0] = 返信先のID"
+when = { cmd = 17 }
+
+[[message.signal]]
+name = "reply_to"
+start = 0
+len = 8
+type = "u"
+order = "be"
+
+[[message]]
+name = "PONG"
+description = "PONG: data[0] = 応答者のID, data[1] = HW_TYPE"
+when = { cmd = 18 }
+
+[[message.signal]]
+name = "responder"
+start = 0
+len = 8
+type = "u"
+order = "be"
+
+[[message.signal]]
+name = "hw_type"
+start = 8
+len = 8
+type = "u"
+order = "be"
+
+[[message]]
+name = "FILL_RX_BUFFER"
+when = { cmd = 5 }
+
+[[message]]
+name = "FILL_RX_BUFFER_LONG"
+when = { cmd = 6 }
+
+[[message]]
+name = "PROCESS_RX_BUFFER"
+when = { cmd = 7 }
+
+[[message]]
+name = "PROCESS_SHORT_BUFFER"
+when = { cmd = 8 }
+
+[[message]]
+name = "DETECT_APPLY_ALL_FOC"
+when = { cmd = 19 }
+
+[[message]]
+name = "DETECT_APPLY_ALL_FOC_RES"
+when = { cmd = 20 }
+
+[[message]]
+name = "POLL_ROTOR_POS"
+when = { cmd = 56 }
+
+[[message]]
+name = "NOTIFY_BOOT"
+when = { cmd = 57 }
+
+[[message]]
+name = "UPDATE_BAUD"
+when = { cmd = 63 }
+

@@ -1,0 +1,379 @@
+# DAMIAO (达妙) DM シリーズ CAN プロトコル (標準ID, DLC 8)
+# 出典: cmjang/DM_Control_Python (DM_CAN.py), enactic/openarm_can (C++), DM-J4340P マニュアルミラー, Seeed wiki。
+#
+# ★ 重要な前提 (IDだけでは コマンド と フィードバック を区別できない)
+#   MITコマンドは ESC_ID 宛て、フィードバックは MST_ID から届く。どちらも同じID空間・同じ形式。
+#   ここでは公式推奨の割り当て (ESC_ID = 0x01-0x0F, MST_ID = ESC_ID + 0x10 など 0x10 以上、または 0) を仮定している。
+#   別の割り当てなら ~/.config/canmon/defs/ に同名 (damiao) の定義を置いて when の node 範囲を書き換えること。
+# ★ PMAX/VMAX/TMAX はモータのレジスタで変更可能。モデルの値はあくまで出荷時の既定。
+#   実機の値は 0x7FF のレジスタ読出し (RID 21-23) で確認できる。
+# ★ 出典間で食い違い: DM4340 の VMAX は 8 (DM_Control_Python, Seeed) と 10 (openarm_can)。
+#   48V版 (dm4310_48v, dm4340_48v) は実装由来の値 (Seeed の仕様表とは異なる)。要確認。
+# ★ ID 0x7FF 宛てのレジスタ操作の応答は「D1=0x00, D2=0x33/0x55/0xAA」で判別している (ESC_ID < 256 前提)。
+
+[protocol]
+name = "damiao"
+description = "DAMIAO DM motors (std ID; MIT/PosVel/Vel/ForcePos + registers)"
+extended = false
+default_model = "dm4310"
+
+[protocol.vars]
+pmax = 12.5
+vmax = 30.0
+tmax = 10.0
+
+[protocol.id_fields]
+mode = "10:8"
+node = "7:0"
+
+[model.dm4310]
+vmax = 30.0
+tmax = 10.0
+
+[model.dm4310_48v]
+vmax = 50.0
+tmax = 10.0
+
+[model.dm4340]
+vmax = 8.0
+tmax = 28.0
+
+[model.dm4340_48v]
+vmax = 10.0
+tmax = 28.0
+
+[model.dm6006]
+vmax = 45.0
+tmax = 20.0
+
+[model.dm8006]
+vmax = 45.0
+tmax = 40.0
+
+[model.dm8009]
+vmax = 45.0
+tmax = 54.0
+
+[model.dm10010l]
+vmax = 25.0
+tmax = 200.0
+
+[model.dm10010]
+vmax = 20.0
+tmax = 200.0
+
+[model.dmh3510]
+vmax = 280.0
+tmax = 1.0
+
+[model.dmh6215]
+vmax = 45.0
+tmax = 10.0
+
+[model.dmg6220]
+vmax = 45.0
+tmax = 10.0
+
+[model.dm3507]
+vmax = 50.0
+tmax = 5.0
+
+[[message]]
+name = "Enable"
+description = "有効化 (ID=ESC_ID)"
+when = { mode = 0 }
+match_data = "FF FF FF FF FF FF FF FC"
+
+[[message]]
+name = "Disable"
+description = "無効化 (ID=ESC_ID)"
+when = { mode = 0 }
+match_data = "FF FF FF FF FF FF FF FD"
+
+[[message]]
+name = "SetZero"
+description = "現在位置を零点に (保存は 0xAA) (ID=ESC_ID)"
+when = { mode = 0 }
+match_data = "FF FF FF FF FF FF FF FE"
+
+[[message]]
+name = "ClearError"
+description = "エラークリア (ID=ESC_ID)"
+when = { mode = 0 }
+match_data = "FF FF FF FF FF FF FF FB"
+
+[[message]]
+name = "Register_Request"
+description = "レジスタ読出し/書込み/保存要求 (ID 0x7FF)。値は u32 と float の両解釈を表示 (RID 7-10,13-16,35-36 は u32、他は float)"
+when = { mode = 7, node = 255 }
+
+[[message.signal]]
+name = "esc_id"
+start = 0
+len = 16
+
+[[message.signal]]
+name = "cmd"
+start = 16
+len = 8
+values = { "51" = "read", "85" = "write", "170" = "save", "204" = "refresh" }
+
+[[message.signal]]
+name = "rid"
+start = 24
+len = 8
+values = { "0" = "UV_Value", "1" = "KT_Value", "2" = "OT_Value", "3" = "OC_Value", "4" = "ACC", "5" = "DEC", "6" = "MAX_SPD", "7" = "MST_ID", "8" = "ESC_ID", "9" = "TIMEOUT", "10" = "CTRL_MODE", "11" = "Damp", "12" = "Inertia", "13" = "hw_ver", "14" = "sw_ver", "15" = "SN", "16" = "NPP", "17" = "Rs", "18" = "LS", "19" = "Flux", "20" = "Gr", "21" = "PMAX", "22" = "VMAX", "23" = "TMAX", "24" = "I_BW", "25" = "KP_ASR", "26" = "KI_ASR", "27" = "KP_APR", "28" = "KI_APR", "29" = "OV_Value", "30" = "GREF", "31" = "Deta", "32" = "V_BW", "33" = "IQ_c1", "34" = "VL_c1", "35" = "can_br", "36" = "sub_ver", "50" = "u_off", "51" = "v_off", "52" = "k1", "53" = "k2", "54" = "m_off", "55" = "dir", "80" = "p_m", "81" = "xout" }
+
+[[message.signal]]
+name = "value_u32"
+start = 32
+len = 32
+
+[[message.signal]]
+name = "value_f32"
+start = 32
+len = 32
+type = "f"
+
+[[message]]
+name = "Register_Read_Reply"
+description = "レジスタ応答 (ID=MST_ID)"
+when = { mode = "0-6" }
+match_data = "?? 00 33"
+
+[[message.signal]]
+name = "esc_id"
+start = 0
+len = 16
+
+[[message.signal]]
+name = "cmd"
+start = 16
+len = 8
+values = { "51" = "read", "85" = "write", "170" = "save", "204" = "refresh" }
+
+[[message.signal]]
+name = "rid"
+start = 24
+len = 8
+values = { "0" = "UV_Value", "1" = "KT_Value", "2" = "OT_Value", "3" = "OC_Value", "4" = "ACC", "5" = "DEC", "6" = "MAX_SPD", "7" = "MST_ID", "8" = "ESC_ID", "9" = "TIMEOUT", "10" = "CTRL_MODE", "11" = "Damp", "12" = "Inertia", "13" = "hw_ver", "14" = "sw_ver", "15" = "SN", "16" = "NPP", "17" = "Rs", "18" = "LS", "19" = "Flux", "20" = "Gr", "21" = "PMAX", "22" = "VMAX", "23" = "TMAX", "24" = "I_BW", "25" = "KP_ASR", "26" = "KI_ASR", "27" = "KP_APR", "28" = "KI_APR", "29" = "OV_Value", "30" = "GREF", "31" = "Deta", "32" = "V_BW", "33" = "IQ_c1", "34" = "VL_c1", "35" = "can_br", "36" = "sub_ver", "50" = "u_off", "51" = "v_off", "52" = "k1", "53" = "k2", "54" = "m_off", "55" = "dir", "80" = "p_m", "81" = "xout" }
+
+[[message.signal]]
+name = "value_u32"
+start = 32
+len = 32
+
+[[message.signal]]
+name = "value_f32"
+start = 32
+len = 32
+type = "f"
+
+[[message]]
+name = "Register_Write_Reply"
+description = "レジスタ応答 (ID=MST_ID)"
+when = { mode = "0-6" }
+match_data = "?? 00 55"
+
+[[message.signal]]
+name = "esc_id"
+start = 0
+len = 16
+
+[[message.signal]]
+name = "cmd"
+start = 16
+len = 8
+values = { "51" = "read", "85" = "write", "170" = "save", "204" = "refresh" }
+
+[[message.signal]]
+name = "rid"
+start = 24
+len = 8
+values = { "0" = "UV_Value", "1" = "KT_Value", "2" = "OT_Value", "3" = "OC_Value", "4" = "ACC", "5" = "DEC", "6" = "MAX_SPD", "7" = "MST_ID", "8" = "ESC_ID", "9" = "TIMEOUT", "10" = "CTRL_MODE", "11" = "Damp", "12" = "Inertia", "13" = "hw_ver", "14" = "sw_ver", "15" = "SN", "16" = "NPP", "17" = "Rs", "18" = "LS", "19" = "Flux", "20" = "Gr", "21" = "PMAX", "22" = "VMAX", "23" = "TMAX", "24" = "I_BW", "25" = "KP_ASR", "26" = "KI_ASR", "27" = "KP_APR", "28" = "KI_APR", "29" = "OV_Value", "30" = "GREF", "31" = "Deta", "32" = "V_BW", "33" = "IQ_c1", "34" = "VL_c1", "35" = "can_br", "36" = "sub_ver", "50" = "u_off", "51" = "v_off", "52" = "k1", "53" = "k2", "54" = "m_off", "55" = "dir", "80" = "p_m", "81" = "xout" }
+
+[[message.signal]]
+name = "value_u32"
+start = 32
+len = 32
+
+[[message.signal]]
+name = "value_f32"
+start = 32
+len = 32
+type = "f"
+
+[[message]]
+name = "Register_Save_Reply"
+description = "保存応答"
+when = { mode = "0-6" }
+match_data = "?? 00 AA"
+dlc = 4
+
+[[message.signal]]
+name = "esc_id"
+start = 0
+len = 16
+
+[[message.signal]]
+name = "cmd"
+start = 16
+len = 8
+values = { "170" = "save" }
+
+[[message]]
+name = "PosVel_Command"
+description = "位置速度モード指令 (ID=0x100+ESC_ID)"
+when = { mode = 1 }
+
+[[message.signal]]
+name = "p_des"
+start = 0
+len = 32
+type = "f"
+unit = "rad"
+
+[[message.signal]]
+name = "v_des"
+start = 32
+len = 32
+type = "f"
+unit = "rad/s"
+
+[[message]]
+name = "Vel_Command"
+description = "速度モード指令 (ID=0x200+ESC_ID)"
+when = { mode = 2 }
+
+[[message.signal]]
+name = "v_des"
+start = 0
+len = 32
+type = "f"
+unit = "rad/s"
+
+[[message]]
+name = "ForcePos_Command"
+description = "力位置モード指令 (ID=0x300+ESC_ID)"
+when = { mode = 3 }
+
+[[message.signal]]
+name = "p_des"
+start = 0
+len = 32
+type = "f"
+unit = "rad"
+
+[[message.signal]]
+name = "v_des"
+start = 32
+len = 16
+scale = 0.01
+unit = "rad/s"
+
+[[message.signal]]
+name = "i_des"
+start = 48
+len = 16
+scale = 0.0001
+unit = "(per unit)"
+
+[[message]]
+name = "MIT_Command"
+description = "MITモード指令 (ID=ESC_ID, 0x01-0x0F を仮定)"
+when = { mode = 0, node = "1-15" }
+
+[[message.signal]]
+name = "p_des"
+start = 0
+len = 16
+order = "be"
+range = ["-pmax", "pmax"]
+unit = "rad"
+
+[[message.signal]]
+name = "v_des"
+start = 16
+len = 12
+order = "be"
+range = ["-vmax", "vmax"]
+unit = "rad/s"
+
+[[message.signal]]
+name = "kp"
+start = 28
+len = 12
+order = "be"
+range = [0, 500]
+
+[[message.signal]]
+name = "kd"
+start = 40
+len = 12
+order = "be"
+range = [0, 5]
+
+[[message.signal]]
+name = "t_ff"
+start = 52
+len = 12
+order = "be"
+range = ["-tmax", "tmax"]
+unit = "Nm"
+
+[[message]]
+name = "MIT_Feedback"
+description = "MITモードのフィードバック (ID=MST_ID, 0 または 0x10 以上を仮定)"
+when = { mode = 0, node = "0,16-255" }
+
+[[message.signal]]
+name = "state"
+start = 0
+len = 4
+order = "be"
+values = { "0" = "Disabled", "1" = "Enabled", "8" = "Overvoltage", "9" = "Undervoltage", "10" = "Overcurrent", "11" = "MOS_overtemp", "12" = "Coil_overtemp", "13" = "Comm_lost", "14" = "Overload" }
+
+[[message.signal]]
+name = "id_lo"
+start = 4
+len = 4
+order = "be"
+
+[[message.signal]]
+name = "pos"
+start = 8
+len = 16
+order = "be"
+range = ["-pmax", "pmax"]
+unit = "rad"
+
+[[message.signal]]
+name = "vel"
+start = 24
+len = 12
+order = "be"
+range = ["-vmax", "vmax"]
+unit = "rad/s"
+
+[[message.signal]]
+name = "torque"
+start = 36
+len = 12
+order = "be"
+range = ["-tmax", "tmax"]
+unit = "Nm"
+
+[[message.signal]]
+name = "t_mos"
+start = 48
+len = 8
+order = "be"
+unit = "degC"
+
+[[message.signal]]
+name = "t_rotor"
+start = 56
+len = 8
+order = "be"
+unit = "degC"
+
