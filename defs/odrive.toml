@@ -10,6 +10,7 @@
 name = "odrive"
 description = "ODrive CAN Simple, fw 0.6.x (11bit: node<<5|cmd)"
 extended = false
+address = "node"
 
 [protocol.id_fields]
 node = "10:5"
@@ -17,6 +18,7 @@ cmd = "4:0"
 
 [[message]]
 name = "Get_Version"
+status = true
 description = "ODrive→ホスト"
 when = { cmd = 0 }
 
@@ -62,6 +64,7 @@ len = 8
 
 [[message]]
 name = "Heartbeat"
+status = true
 description = "ODrive→ホスト (既定100ms周期)"
 when = { cmd = 1 }
 
@@ -96,6 +99,7 @@ when = { cmd = 2 }
 
 [[message]]
 name = "Get_Error"
+status = true
 description = "ODrive→ホスト"
 when = { cmd = 3 }
 
@@ -142,6 +146,7 @@ type = "f"
 
 [[message]]
 name = "TxSdo"
+status = true
 description = "ODrive→ホスト: SDO応答"
 when = { cmd = 5 }
 
@@ -197,6 +202,7 @@ values = { "0" = "UNDEFINED", "1" = "IDLE", "2" = "STARTUP_SEQUENCE", "3" = "FUL
 
 [[message]]
 name = "Get_Encoder_Estimates"
+status = true
 description = "ODrive→ホスト (既定10ms周期)"
 when = { cmd = 9 }
 
@@ -346,6 +352,7 @@ type = "f"
 
 [[message]]
 name = "Get_Iq"
+status = true
 when = { cmd = 20 }
 
 [[message.signal]]
@@ -364,6 +371,7 @@ unit = "A"
 
 [[message]]
 name = "Get_Temperature"
+status = true
 when = { cmd = 21 }
 
 [[message.signal]]
@@ -392,6 +400,7 @@ values = { "0" = "reboot", "1" = "save_config", "2" = "erase_config", "3" = "ent
 
 [[message]]
 name = "Get_Bus_Voltage_Current"
+status = true
 when = { cmd = 23 }
 
 [[message.signal]]
@@ -457,6 +466,7 @@ type = "f"
 
 [[message]]
 name = "Get_Torques"
+status = true
 when = { cmd = 28 }
 
 [[message.signal]]
@@ -475,6 +485,7 @@ unit = "Nm"
 
 [[message]]
 name = "Get_Powers"
+status = true
 when = { cmd = 29 }
 
 [[message.signal]]
@@ -494,4 +505,147 @@ unit = "W"
 [[message]]
 name = "Enter_DFU_Mode"
 when = { cmd = 31 }
+
+# ---------------------------------------------------------------- Devices タブのアクション
+# kind: ping = 疎通確認 / poll = 状態取得 (周期実行可) / command = 指令値。set は固定値、params は実行時に入力する項目。
+
+[[action]]
+name = "Ping (Get_Version 要求)"
+message = "Get_Version"
+kind = "ping"
+description = "バージョン要求 (RTR)。応答が返れば疎通OK"
+rtr = true
+
+[[action]]
+name = "取得: エンコーダ推定"
+message = "Get_Encoder_Estimates"
+kind = "poll"
+description = "Get_Encoder_Estimates を RTR で要求 (周期実行でポーリング)"
+rtr = true
+period_ms = 100
+
+[[action]]
+name = "取得: Iq"
+message = "Get_Iq"
+kind = "poll"
+description = "Get_Iq を RTR で要求 (周期実行でポーリング)"
+rtr = true
+period_ms = 100
+
+[[action]]
+name = "取得: 温度"
+message = "Get_Temperature"
+kind = "poll"
+description = "Get_Temperature を RTR で要求 (周期実行でポーリング)"
+rtr = true
+period_ms = 500
+
+[[action]]
+name = "取得: バス電圧/電流"
+message = "Get_Bus_Voltage_Current"
+kind = "poll"
+description = "Get_Bus_Voltage_Current を RTR で要求 (周期実行でポーリング)"
+rtr = true
+period_ms = 500
+
+[[action]]
+name = "取得: トルク"
+message = "Get_Torques"
+kind = "poll"
+description = "Get_Torques を RTR で要求 (周期実行でポーリング)"
+rtr = true
+period_ms = 100
+
+[[action]]
+name = "取得: 電力"
+message = "Get_Powers"
+kind = "poll"
+description = "Get_Powers を RTR で要求 (周期実行でポーリング)"
+rtr = true
+period_ms = 500
+
+[[action]]
+name = "取得: エラー"
+message = "Get_Error"
+kind = "poll"
+description = "Get_Error を RTR で要求 (周期実行でポーリング)"
+rtr = true
+period_ms = 500
+
+[[action]]
+name = "Closed loop へ"
+message = "Set_Axis_State"
+kind = "command"
+description = "CLOSED_LOOP_CONTROL に遷移"
+set = { requested_state = "CLOSED_LOOP_CONTROL" }
+
+[[action]]
+name = "Idle へ"
+message = "Set_Axis_State"
+kind = "command"
+description = "IDLE に遷移"
+set = { requested_state = "IDLE" }
+
+[[action]]
+name = "軸状態を設定"
+message = "Set_Axis_State"
+kind = "command"
+description = "任意の軸状態"
+params = ["requested_state"]
+
+[[action]]
+name = "制御モード設定"
+message = "Set_Controller_Mode"
+kind = "command"
+params = ["control_mode", "input_mode"]
+
+[[action]]
+name = "指令: 位置"
+message = "Set_Input_Pos"
+kind = "command"
+description = "位置指令 [rev] (周期送信でウォッチドッグを維持)"
+params = ["input_pos", "vel_ff", "torque_ff"]
+period_ms = 50
+
+[[action]]
+name = "指令: 速度"
+message = "Set_Input_Vel"
+kind = "command"
+description = "速度指令 [rev/s]"
+params = ["input_vel", "torque_ff"]
+period_ms = 50
+
+[[action]]
+name = "指令: トルク"
+message = "Set_Input_Torque"
+kind = "command"
+description = "トルク指令 [Nm]"
+params = ["input_torque"]
+period_ms = 50
+
+[[action]]
+name = "リミット設定"
+message = "Set_Limits"
+kind = "command"
+params = ["velocity_limit", "current_limit"]
+
+[[action]]
+name = "エラークリア"
+message = "Clear_Errors"
+kind = "command"
+params = []
+
+[[action]]
+name = "Estop"
+message = "Estop"
+kind = "command"
+description = "非常停止 (軸が disarm される)"
+params = []
+
+[[action]]
+name = "Reboot / 設定保存"
+message = "Reboot"
+kind = "command"
+description = "0:reboot 1:save_config 2:erase_config 3:enter_dfu"
+params = ["action"]
 

@@ -11,6 +11,8 @@
 name = "robstride"
 description = "RobStride RS00-RS06 private protocol (ext ID, type/area2/dest)"
 extended = true
+address = "dest"
+default_dlc = 8
 default_model = "rs00"
 
 [protocol.vars]
@@ -68,6 +70,8 @@ kd_max = 100.0
 
 [[message]]
 name = "DeviceID_Reply"
+device = "motor_id"
+status = true
 description = "タイプ0の応答: 宛先0xFE (ブロードキャスト), データは64bit MCU UID"
 when = { type = 0, dest = 254 }
 
@@ -140,6 +144,8 @@ range = [0, "kd_max"]
 
 [[message]]
 name = "Feedback"
+device = "motor_id"
+status = true
 description = "モータ状態フィードバック (故障フラグ・モードはID内)"
 when = { type = 2 }
 
@@ -318,6 +324,8 @@ format = "hex"
 
 [[message]]
 name = "FaultFeedback"
+device = "motor_id"
+status = true
 description = "故障フィードバック"
 when = { type = 21 }
 
@@ -387,6 +395,8 @@ type = "bool"
 
 [[message]]
 name = "ActiveReport"
+device = "motor_id"
+status = true
 description = "自動レポート (Feedbackと同じ構造)"
 when = { type = 24 }
 
@@ -458,4 +468,155 @@ name = "protocol"
 start = 48
 len = 8
 values = { "0" = "private", "1" = "CANopen", "2" = "MIT" }
+
+# ---------------------------------------------------------------- Devices タブのアクション
+# kind: ping = 疎通確認 / poll = 状態取得 (周期実行可) / command = 指令値。set は固定値、params は実行時に入力する項目。
+
+[[action]]
+name = "Ping (デバイスID取得)"
+message = "GetDeviceID"
+kind = "ping"
+description = "タイプ0。モータが UID で応答する"
+set = { host_id = 253 }
+params = []
+
+[[action]]
+name = "自動レポート ON"
+message = "ActiveReportEnable"
+kind = "poll"
+description = "10ms周期のフィードバックを有効化 (F_CMD の位置は要確認)"
+set = { host_id = 253, enable = true }
+params = []
+
+[[action]]
+name = "自動レポート OFF"
+message = "ActiveReportEnable"
+kind = "poll"
+set = { host_id = 253, enable = false }
+params = []
+
+[[action]]
+name = "取得: mechPos"
+message = "ReadParam"
+kind = "poll"
+description = "パラメータ mechPos 読出し (応答は Trace に表示)"
+set = { src_id = 253, status = 0, index = "mechPos" }
+params = []
+period_ms = 100
+
+[[action]]
+name = "取得: mechVel"
+message = "ReadParam"
+kind = "poll"
+description = "パラメータ mechVel 読出し (応答は Trace に表示)"
+set = { src_id = 253, status = 0, index = "mechVel" }
+params = []
+period_ms = 100
+
+[[action]]
+name = "取得: VBUS"
+message = "ReadParam"
+kind = "poll"
+description = "パラメータ VBUS 読出し (応答は Trace に表示)"
+set = { src_id = 253, status = 0, index = "VBUS" }
+params = []
+period_ms = 100
+
+[[action]]
+name = "取得: iqf"
+message = "ReadParam"
+kind = "poll"
+description = "パラメータ iqf 読出し (応答は Trace に表示)"
+set = { src_id = 253, status = 0, index = "iqf" }
+params = []
+period_ms = 100
+
+[[action]]
+name = "Enable"
+message = "Enable"
+kind = "command"
+description = "運転有効化"
+set = { host_id = 253 }
+params = []
+
+[[action]]
+name = "Stop"
+message = "Stop"
+kind = "command"
+description = "停止"
+set = { host_id = 253, clear_fault = false }
+params = []
+
+[[action]]
+name = "故障クリア"
+message = "Stop"
+kind = "command"
+description = "停止 + 故障クリア"
+set = { host_id = 253, clear_fault = true }
+params = []
+
+[[action]]
+name = "零点設定"
+message = "SetZero"
+kind = "command"
+description = "現在位置を機械零点に"
+set = { host_id = 253 }
+params = []
+
+[[action]]
+name = "指令: MIT 運動制御"
+message = "MotionControl"
+kind = "command"
+description = "トルク/位置/速度/Kp/Kd を一括指令"
+params = ["torque_ff", "pos", "vel", "kp", "kd"]
+period_ms = 20
+
+[[action]]
+name = "設定: run_mode"
+message = "WriteParam"
+kind = "command"
+description = "0:MIT 1:PP位置 2:速度 3:電流 5:CSP位置"
+set = { host_id = 253, index = "run_mode" }
+params = ["value_u32"]
+
+[[action]]
+name = "指令: 位置 (loc_ref)"
+message = "WriteParam"
+kind = "command"
+description = "CSP/PPモードの位置指令 [rad]"
+set = { host_id = 253, index = "loc_ref" }
+params = ["value_f32"]
+period_ms = 50
+
+[[action]]
+name = "指令: 速度 (spd_ref)"
+message = "WriteParam"
+kind = "command"
+description = "速度モードの速度指令 [rad/s]"
+set = { host_id = 253, index = "spd_ref" }
+params = ["value_f32"]
+period_ms = 50
+
+[[action]]
+name = "指令: 電流 (iq_ref)"
+message = "WriteParam"
+kind = "command"
+description = "電流モードの電流指令 [A]"
+set = { host_id = 253, index = "iq_ref" }
+params = ["value_f32"]
+period_ms = 50
+
+[[action]]
+name = "設定: 速度制限 (limit_spd)"
+message = "WriteParam"
+kind = "command"
+set = { host_id = 253, index = "limit_spd" }
+params = ["value_f32"]
+
+[[action]]
+name = "設定: 電流制限 (limit_cur)"
+message = "WriteParam"
+kind = "command"
+set = { host_id = 253, index = "limit_cur" }
+params = ["value_f32"]
 

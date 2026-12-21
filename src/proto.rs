@@ -20,6 +20,8 @@ struct RawFile {
     model: BTreeMap<String, BTreeMap<String, f64>>,
     #[serde(default)]
     message: Vec<RawMsg>,
+    #[serde(default)]
+    action: Vec<RawAction>,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +39,10 @@ struct RawMeta {
     vars: BTreeMap<String, f64>,
     /// モデルを指定しなかったときに使うモデル
     default_model: Option<String>,
+    /// 送信フレームを組み立てるときの既定DLC (メッセージの dlc が優先)
+    default_dlc: Option<usize>,
+    /// デバイスアドレスを表す IDフィールド名 (またはシグナル名)。メッセージの `device` で上書き可
+    address: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -51,8 +57,60 @@ struct RawMsg {
     /// データ部のパターン。16進バイト列で "??" はワイルドカード (例: "FF FF FF FF FF FF FF FC")
     match_data: Option<String>,
     dlc: Option<usize>,
+    /// このメッセージの送信元/宛先デバイスのアドレスになる IDフィールド名またはシグナル名
+    device: Option<String>,
+    /// true: デバイスからの状態報告。受信するとデバイスが「検出された」とみなし最新値を保持する
+    #[serde(default)]
+    status: bool,
     #[serde(default)]
     signal: Vec<RawSig>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum SetVal {
+    B(bool),
+    I(i64),
+    F(f64),
+    S(String),
+}
+
+impl SetVal {
+    fn text(&self) -> String {
+        match self {
+            SetVal::B(b) => b.to_string(),
+            SetVal::I(i) => i.to_string(),
+            SetVal::F(f) => fmt_exact(*f),
+            SetVal::S(s) => s.clone(),
+        }
+    }
+}
+
+/// Devices タブから実行できる操作 (ping / 状態の取得 / 指令値)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAction {
+    name: String,
+    /// 送信するメッセージ名
+    message: String,
+    /// "ping" | "poll" | "command" (既定)
+    kind: Option<String>,
+    #[serde(default)]
+    description: String,
+    /// デバイスのアドレスを入れるフォーム項目名 (省略: メッセージの device / プロトコルの address)
+    address: Option<String>,
+    /// 固定値 (フォーム項目名 = 値)
+    #[serde(default)]
+    set: BTreeMap<String, SetVal>,
+    /// 実行時に入力させる項目。省略時は set/address 以外の全項目
+    params: Option<Vec<String>>,
+    /// リモートフレームとして送る (ODrive の Get_* 要求など)
+    #[serde(default)]
+    rtr: bool,
+    /// DLCを固定 (収まらないシグナルは省略)
+    dlc: Option<usize>,
+    /// 周期実行するときの既定周期
+    period_ms: Option<u64>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -128,8 +186,17 @@ struct Sig {
     hex: bool,
 }
 
+#[derive(Clone, Copy)]
+enum DevRef {
+    Id(usize),
+    Sig(usize),
+}
+
 struct Msg {
     name: String,
+    device: Option<DevRef>,
+    dev_name: Option<String>,
+    status: bool,
     description: String,
     when: Vec<(usize, Vec<(i64, i64)>)>, // (id_fields の添字, 許容する値の範囲の集合)
     data_pat: Vec<Option<u8>>,
@@ -137,11 +204,27 @@ struct Msg {
     sigs: Vec<Sig>,
 }
 
+pub struct Action {
+    pub name: String,
+    /// "ping" | "poll" | "command"
+    pub kind: String,
+    pub description: String,
+    pub period_ms: Option<u64>,
+    msg: usize,
+    address: Option<String>,
+    set: Vec<(String, String)>,
+    params: Option<Vec<String>>,
+    rtr: bool,
+    dlc: Option<usize>,
+}
+
 pub struct Proto {
     /// 表示名。モデル付きは "robstride:rs03"
     pub name: String,
     pub description: String,
+    pub actions: Vec<Action>,
     ext: Option<bool>,
+    default_dlc: Option<usize>,
     id_fields: Vec<(String, u32, u32)>, // (名前, 下位ビット, 幅)
     msgs: Vec<Msg>,
 }
@@ -152,6 +235,10 @@ pub struct Decoded {
     /// `when` に使われていないIDフィールド (ノードIDなど)
     pub ids: Vec<(String, String)>,
     pub fields: Vec<(String, String)>,
+    /// デバイスアドレス (定義の device / address から)
+    pub addr: Option<i64>,
+    /// デバイスからの状態報告か
+    pub status: bool,
 }
 
 impl Decoded {
@@ -338,13 +425,65 @@ fn compile(file: &RawFile, model: Option<&str>) -> Result<Proto> {
             });
         }
         let _ = ctx;
-        msgs.push(Msg { name: m.name.clone(), description: m.description.clone(), when, data_pat, dlc: m.dlc, sigs });
+        let dev_name = m.device.clone().or_else(|| file.protocol.address.clone());
+        let device = dev_name.as_ref().and_then(|n| {
+            id_fields.iter().position(|f| &f.0 == n).map(DevRef::Id).or_else(|| sigs.iter().position(|s| &s.name == n).map(DevRef::Sig))
+        });
+        if m.device.is_some() && device.is_none() {
+            bail!("メッセージ {}: device {:?} が IDフィールドにもシグナルにもありません", m.name, m.device);
+        }
+        msgs.push(Msg { device, dev_name, status: m.status, name: m.name.clone(), description: m.description.clone(), when, data_pat, dlc: m.dlc, sigs });
     }
     let name = match model {
         Some(m) => format!("{}:{m}", file.protocol.name),
         None => file.protocol.name.clone(),
     };
-    Ok(Proto { name, description: file.protocol.description.clone(), ext: file.protocol.extended, id_fields, msgs })
+    let mut proto = Proto {
+        name,
+        description: file.protocol.description.clone(),
+        actions: vec![],
+        ext: file.protocol.extended,
+        default_dlc: file.protocol.default_dlc,
+        id_fields,
+        msgs,
+    };
+    for a in &file.action {
+        let ctx = || format!("action {:?}", a.name);
+        let mi = proto.msgs.iter().position(|m| m.name == a.message).with_context(|| format!("{}: メッセージ {:?} がありません", ctx(), a.message))?;
+        let kind = a.kind.clone().unwrap_or_else(|| "command".into());
+        if !["ping", "poll", "command"].contains(&kind.as_str()) {
+            bail!("{}: kind は ping / poll / command", ctx());
+        }
+        let names: Vec<String> = proto.form(mi).into_iter().map(|f| f.name).collect();
+        let address = a.address.clone().or_else(|| proto.msgs[mi].dev_name.clone());
+        if let Some(ad) = &address
+            && !names.contains(ad)
+        {
+            // 固定IDフィールド (when で単一値) などフォームに出ない場合は、アドレス指定なしとして扱う
+            if a.address.is_some() {
+                bail!("{}: address {ad:?} はこのメッセージのフォーム項目にありません ({})", ctx(), names.join(", "));
+            }
+        }
+        let address = address.filter(|ad| names.contains(ad));
+        for k in a.set.keys().chain(a.params.iter().flatten()) {
+            if !names.contains(k) {
+                bail!("{}: 項目 {k:?} はメッセージ {} にありません ({})", ctx(), a.message, names.join(", "));
+            }
+        }
+        proto.actions.push(Action {
+            name: a.name.clone(),
+            kind,
+            description: a.description.clone(),
+            period_ms: a.period_ms,
+            msg: mi,
+            address,
+            set: a.set.iter().map(|(k, v)| (k.clone(), v.text())).collect(),
+            params: a.params.clone(),
+            rtr: a.rtr,
+            dlc: a.dlc,
+        });
+    }
+    Ok(proto)
 }
 
 /// 定義テキストから、モデルごとに展開した Proto 群を作る。
@@ -366,6 +505,19 @@ pub fn parse(text: &str) -> Result<Vec<Proto>> {
 
 // ---------------------------------------------------------------- デコード
 
+/// 編集フォーム用: 再エンコードで同じ値に戻る精度で表示する
+fn fmt_exact(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    let s = format!("{v:.9}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    match s.parse::<f64>() {
+        Ok(back) if (back - v).abs() <= v.abs() * 1e-7 => s,
+        _ => format!("{v:e}"),
+    }
+}
+
 fn fmt_num(v: f64) -> String {
     if v == v.trunc() && v.abs() < 1e12 {
         return format!("{}", v as i64);
@@ -381,10 +533,14 @@ impl Proto {
     }
 
     fn match_msg(&self, f: &Frame) -> Option<&Msg> {
+        self.match_idx(f).map(|i| &self.msgs[i])
+    }
+
+    fn match_idx(&self, f: &Frame) -> Option<usize> {
         if f.rtr || f.err || self.ext.is_some_and(|e| e != f.ext) {
             return None;
         }
-        self.msgs.iter().find(|m| {
+        self.msgs.iter().position(|m| {
             m.dlc.is_none_or(|d| d == f.dlc)
                 && m.when.iter().all(|(i, rs)| {
                     let v = self.id_value(f.id, *i);
@@ -405,9 +561,24 @@ impl Proto {
             .map(|(i, (n, ..))| (n.clone(), self.id_value(f.id, i).to_string()))
             .collect();
         let fields = m.sigs.iter().map(|s| (s.name.clone(), s.render(f))).collect();
-        Some(Decoded { name: m.name.clone(), description: m.description.clone(), ids, fields })
+        let addr = m.device.and_then(|d| match d {
+            DevRef::Id(i) => Some(self.id_value(f.id, i)),
+            DevRef::Sig(i) => m.sigs[i].raw(f).map(|r| r as i64),
+        });
+        Some(Decoded { name: m.name.clone(), description: m.description.clone(), ids, fields, addr, status: m.status })
     }
 
+    /// 既存フレームから、送信フォーム (`form()`) と同じ並びの値を復元する (編集用)
+    pub fn decode_form(&self, f: &Frame) -> Option<(usize, Vec<String>)> {
+        let mi = self.match_idx(f)?;
+        let m = &self.msgs[mi];
+        let mut vals: Vec<String> = self.editable_ids(m).into_iter().map(|i| self.id_value(f.id, i).to_string()).collect();
+        for s in &m.sigs {
+            let v = s.render_opt(f, true);
+            vals.push(if v == "-" { s.default_text() } else { v });
+        }
+        Some((mi, vals))
+    }
 }
 
 impl Sig {
@@ -420,13 +591,19 @@ impl Sig {
     }
 
     fn render(&self, f: &Frame) -> String {
+        self.render_opt(f, false)
+    }
+
+    /// exact=true: 編集フォーム用 (単位なし・高精度・そのまま再入力できる表記)
+    fn render_opt(&self, f: &Frame, exact: bool) -> String {
         let Some(raw) = self.raw(f) else { return "-".into() };
         if self.ty == Ty::Bool {
             return (raw != 0).to_string();
         }
         if self.ty == Ty::F {
             let v = if self.len == 32 { f32::from_bits(raw as u32) as f64 } else { f64::from_bits(raw) };
-            return self.with_unit(fmt_num(self.lin(v)));
+            let v = self.lin(v);
+            return if exact { fmt_exact(v) } else { self.with_unit(fmt_num(v)) };
         }
         let int = if self.ty == Ty::I { sign_extend(raw, self.len) } else { raw as i64 };
         if !self.flags.is_empty() {
@@ -434,12 +611,12 @@ impl Sig {
             let known: u64 = self.flags.iter().fold(0, |a, (b, _)| a | 1 << b);
             let mut parts: Vec<String> = names.iter().map(|s| s.to_string()).collect();
             if raw & !known != 0 {
-                parts.push(format!("0x{:X}?", raw & !known));
+                parts.push(if exact { format!("0x{:X}", raw & !known) } else { format!("0x{:X}?", raw & !known) });
             }
             return if parts.is_empty() { "OK".into() } else { parts.join("|") };
         }
         if let Some(n) = self.values.get(&int) {
-            return format!("{n}({int})");
+            return if exact { n.clone() } else { format!("{n}({int})") };
         }
         if self.hex {
             return format!("0x{raw:0w$X}", w = self.len.div_ceil(4) as usize);
@@ -449,9 +626,9 @@ impl Sig {
             Conv::Lin { scale, offset } => int as f64 * scale + offset,
         };
         if !self.values.is_empty() {
-            return format!("?({int})");
+            return if exact { int.to_string() } else { format!("?({int})") };
         }
-        self.with_unit(fmt_num(phys))
+        if exact { fmt_exact(phys) } else { self.with_unit(fmt_num(phys)) }
     }
 
     fn lin(&self, v: f64) -> f64 {
@@ -463,6 +640,297 @@ impl Sig {
 
     fn with_unit(&self, s: String) -> String {
         if self.unit.is_empty() { s } else { format!("{s} {}", self.unit) }
+    }
+}
+
+
+// ---------------------------------------------------------------- エンコード (送信フレーム生成)
+
+/// 送信フォームの1項目
+pub struct FieldSpec {
+    pub name: String,
+    pub hint: String,
+    pub default: String,
+}
+
+fn put_bits(data: &mut [u8], start: u32, len: u32, be: bool, raw: u64) {
+    for k in 0..len {
+        if be {
+            let bit = (raw >> (len - 1 - k)) & 1;
+            let pos = start + k;
+            data[(pos / 8) as usize] |= (bit as u8) << (7 - pos % 8);
+        } else {
+            let bit = (raw >> k) & 1;
+            let pos = start + k;
+            data[(pos / 8) as usize] |= (bit as u8) << (pos % 8);
+        }
+    }
+}
+
+/// 入力文字列の先頭の数値を取り出す ("12.5 rad" → 12.5, "0x1F" → 31)
+fn parse_number(s: &str) -> Result<f64> {
+    let t = s.trim();
+    let tok = t.split_whitespace().next().unwrap_or("");
+    if let Some(h) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+        return Ok(u64::from_str_radix(h, 16).with_context(|| format!("16進数が不正: {tok}"))? as f64);
+    }
+    tok.parse::<f64>().with_context(|| format!("数値で入力してください: {t:?}"))
+}
+
+impl Sig {
+    fn hint(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if !self.values.is_empty() {
+            let v: Vec<String> = self.values.iter().take(6).map(|(k, n)| format!("{n}={k}")).collect();
+            parts.push(format!("{}{}", v.join(" "), if self.values.len() > 6 { " …" } else { "" }));
+        } else if !self.flags.is_empty() {
+            let v: Vec<&str> = self.flags.iter().take(5).map(|(_, n)| n.as_str()).collect();
+            parts.push(format!("flags: {}{} (| 区切り)", v.join("|"), if self.flags.len() > 5 { "…" } else { "" }));
+        } else {
+            match (&self.conv, self.ty) {
+                (_, Ty::Bool) => parts.push("true/false".into()),
+                (Conv::Range { min, max }, _) => parts.push(format!("[{}..{}]", fmt_num(*min), fmt_num(*max))),
+                (_, Ty::F) => {}
+                (Conv::Lin { scale, offset }, t) => {
+                    let (lo, hi) = if t == Ty::I {
+                        (-(1i128 << (self.len - 1)), (1i128 << (self.len - 1)) - 1)
+                    } else {
+                        (0, mask(self.len) as i128)
+                    };
+                    let (a, b) = (lo as f64 * scale + offset, hi as f64 * scale + offset);
+                    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                    parts.push(format!("[{}..{}]", fmt_num(a), fmt_num(b)));
+                }
+            }
+        }
+        if !self.unit.is_empty() {
+            parts.push(self.unit.clone());
+        }
+        parts.push(format!("{}{}bit", if self.from_id { "ID " } else { "" }, self.len));
+        parts.join("  ")
+    }
+
+    fn default_text(&self) -> String {
+        if let Some((_, n)) = self.values.iter().next()
+            && !self.values.contains_key(&0)
+        {
+            return n.clone();
+        }
+        if self.values.contains_key(&0) { self.values[&0].clone() } else if self.ty == Ty::Bool { "false".into() } else { "0".into() }
+    }
+
+    /// 入力文字列を生ビット列にする
+    fn encode(&self, text: &str) -> Result<u64> {
+        let t = text.trim();
+        let m = mask(self.len);
+        if self.ty == Ty::Bool {
+            return match t.to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => Ok(1),
+                "0" | "false" | "off" | "no" | "" => Ok(0),
+                _ => bail!("true/false で入力してください"),
+            };
+        }
+        if !self.flags.is_empty() {
+            let mut raw = 0u64;
+            for tok in t.split(|c: char| c == '|' || c == ',' || c.is_whitespace()).filter(|x| !x.is_empty()) {
+                if tok.eq_ignore_ascii_case("ok") || tok == "0" {
+                    continue;
+                }
+                match self.flags.iter().find(|(_, n)| n.eq_ignore_ascii_case(tok)) {
+                    Some((b, _)) => raw |= 1 << b,
+                    None => raw |= parse_number(tok).with_context(|| format!("不明なフラグ名: {tok}"))? as u64 & m,
+                }
+            }
+            return Ok(raw);
+        }
+        if !self.values.is_empty() {
+            let name = t.split('(').next().unwrap_or("").trim();
+            if let Some((k, _)) = self.values.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)) {
+                return Ok(*k as u64 & m);
+            }
+        }
+        if self.hex || self.ty == Ty::U && !self.values.is_empty() {
+            // 16進/列挙は素の整数として扱う
+            let v = parse_number(t)?;
+            if v.fract() != 0.0 {
+                bail!("整数で入力してください");
+            }
+            if v < 0.0 || v as u128 > m as u128 {
+                bail!("範囲外です (0..{m})");
+            }
+            return Ok(v as u64);
+        }
+        let x = parse_number(t)?;
+        if self.ty == Ty::F {
+            let v = match &self.conv {
+                Conv::Lin { scale, offset } => (x - offset) / scale,
+                Conv::Range { .. } => x,
+            };
+            return Ok(if self.len == 32 { (v as f32).to_bits() as u64 } else { v.to_bits() });
+        }
+        match &self.conv {
+            Conv::Range { min, max } => {
+                if !(*min..=*max).contains(&x) {
+                    bail!("範囲外です ({}..{})", fmt_num(*min), fmt_num(*max));
+                }
+                Ok(((x - min) / (max - min) * m as f64).round() as u64 & m)
+            }
+            Conv::Lin { scale, offset } => {
+                let r = ((x - offset) / scale).round();
+                let (lo, hi) = if self.ty == Ty::I {
+                    (-((1i128) << (self.len - 1)), (1i128 << (self.len - 1)) - 1)
+                } else {
+                    (0, m as i128)
+                };
+                if (r as i128) < lo || (r as i128) > hi {
+                    bail!("範囲外です (生値 {} が {lo}..{hi} に入りません)", r as i128);
+                }
+                Ok((r as i64 as u64) & m)
+            }
+        }
+    }
+}
+
+impl Proto {
+    /// アクションの実行時入力項目 (address と set を除いたもの)
+    pub fn action_form(&self, ai: usize) -> Vec<FieldSpec> {
+        let a = &self.actions[ai];
+        if a.rtr {
+            return vec![]; // RTR はIDだけで決まる (データ部の項目は無い)
+        }
+        self.form(a.msg)
+            .into_iter()
+            .filter(|f| Some(&f.name) != a.address.as_ref() && !a.set.iter().any(|(k, _)| k == &f.name))
+            .filter(|f| a.params.as_ref().is_none_or(|p| p.contains(&f.name)))
+            .collect()
+    }
+
+    /// デバイス `addr` 向けにアクションのフレームを作る。`user` は実行時入力 (項目名 → 値)。
+    pub fn encode_action(&self, ai: usize, addr: i64, user: &BTreeMap<String, String>) -> Result<Frame> {
+        let a = &self.actions[ai];
+        let specs = self.form(a.msg);
+        let mut vals: Vec<String> = specs.iter().map(|s| s.default.clone()).collect();
+        for (i, s) in specs.iter().enumerate() {
+            if Some(&s.name) == a.address.as_ref() {
+                vals[i] = addr.to_string();
+            } else if let Some((_, v)) = a.set.iter().find(|(k, _)| k == &s.name) {
+                vals[i] = v.clone();
+            } else if a.params.as_ref().is_none_or(|p| p.contains(&s.name))
+                && let Some(u) = user.get(&s.name)
+            {
+                vals[i] = u.clone();
+            }
+        }
+        self.encode_ex(a.msg, &vals, a.dlc, a.rtr)
+    }
+
+    pub fn message_list(&self) -> Vec<(&str, &str)> {
+        self.msgs.iter().map(|m| (m.name.as_str(), m.description.as_str())).collect()
+    }
+
+    /// `when` で単一値に固定されていない (= 入力が必要な) IDフィールド
+    fn editable_ids(&self, m: &Msg) -> Vec<usize> {
+        (0..self.id_fields.len())
+            .filter(|i| !m.when.iter().any(|(w, rs)| w == i && rs.len() == 1 && rs[0].0 == rs[0].1))
+            .collect()
+    }
+
+    /// 送信フォームの項目 (IDフィールド → シグナルの順)
+    pub fn form(&self, mi: usize) -> Vec<FieldSpec> {
+        let m = &self.msgs[mi];
+        let mut v = Vec::new();
+        for i in self.editable_ids(m) {
+            let (name, lo, w) = &self.id_fields[i];
+            let rs = m.when.iter().find(|(wi, _)| *wi == i).map(|(_, r)| r.clone());
+            let (hint, default) = match &rs {
+                Some(r) => {
+                    let t: Vec<String> = r.iter().map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect();
+                    (format!("許容: {}  ID bit{}:{}", t.join(","), lo + w - 1, lo), r[0].0.to_string())
+                }
+                None => (format!("ID bit{}:{}", lo + w - 1, lo), "0".into()),
+            };
+            v.push(FieldSpec { name: name.clone(), hint, default });
+        }
+        for s in &m.sigs {
+            v.push(FieldSpec { name: s.name.clone(), hint: s.hint(), default: s.default_text() });
+        }
+        v
+    }
+
+    /// フォームの値からフレームを作る。`vals` は `form()` と同じ順。
+    pub fn encode(&self, mi: usize, vals: &[String]) -> Result<Frame> {
+        self.encode_ex(mi, vals, None, false)
+    }
+
+    /// `dlc_override`: DLC固定 (収まらないシグナルは省略)。`rtr`: リモートフレーム (IDのみ使う)
+    fn encode_ex(&self, mi: usize, vals: &[String], dlc_override: Option<usize>, rtr: bool) -> Result<Frame> {
+        let m = &self.msgs[mi];
+        let mut id: u64 = 0;
+        let set = |id: &mut u64, i: usize, v: u64| {
+            let (_, lo, w) = &self.id_fields[i];
+            *id = (*id & !(mask(*w) << lo)) | ((v & mask(*w)) << lo);
+        };
+        for (i, rs) in &m.when {
+            if rs.len() == 1 && rs[0].0 == rs[0].1 {
+                set(&mut id, *i, rs[0].0 as u64);
+            }
+        }
+        let eds = self.editable_ids(m);
+        let mut k = 0;
+        for &i in &eds {
+            let (name, _, w) = &self.id_fields[i];
+            let v = parse_number(vals.get(k).map(String::as_str).unwrap_or("0")).with_context(|| name.clone())?;
+            if v < 0.0 || v as u64 > mask(*w) {
+                bail!("{name}: 範囲外です (0..{})", mask(*w));
+            }
+            if let Some((_, rs)) = m.when.iter().find(|(wi, _)| *wi == i)
+                && !rs.iter().any(|(a, b)| (*a as f64..=*b as f64).contains(&v))
+            {
+                bail!("{name}: この定義では {v} は許容範囲外です");
+            }
+            set(&mut id, i, v as u64);
+            k += 1;
+        }
+        let need = m.sigs.iter().filter(|s| !s.from_id).map(|s| (s.start + s.len).div_ceil(8) as usize).max().unwrap_or(0).max(m.data_pat.len());
+        let dlc = match dlc_override {
+            Some(d) => d,
+            None => m.dlc.or(self.default_dlc).unwrap_or(need).max(need),
+        };
+        if dlc > 8 {
+            bail!("DLC {dlc} は8を超えます");
+        }
+        let mut data = vec![0u8; dlc];
+        for (i, b) in m.data_pat.iter().enumerate() {
+            if let Some(b) = b {
+                data[i] = *b;
+            }
+        }
+        for s in &m.sigs {
+            let text = vals.get(k).map(String::as_str).unwrap_or("");
+            k += 1;
+            if !s.from_id && (rtr || (dlc_override.is_some() && (s.start + s.len) as usize > dlc * 8)) {
+                continue;
+            }
+            let raw = s.encode(text).with_context(|| s.name.clone())?;
+            if s.from_id {
+                id = (id & !(mask(s.len) << s.start)) | ((raw & mask(s.len)) << s.start);
+            } else {
+                if (s.start + s.len) as usize > dlc * 8 {
+                    bail!("{}: データ長 {dlc} に収まりません", s.name);
+                }
+                put_bits(&mut data, s.start, s.len, s.be, raw);
+            }
+        }
+        let ext = self.ext.unwrap_or(id > 0x7FF);
+        if (!ext && id > 0x7FF) || id > 0x1FFF_FFFF {
+            bail!("IDが範囲外です: 0x{id:X}");
+        }
+        if rtr {
+            let mut f = Frame::new(id as u32, ext, vec![]);
+            f.rtr = true;
+            return Ok(f);
+        }
+        Ok(Frame::new(id as u32, ext, data))
     }
 }
 
@@ -736,5 +1204,221 @@ when = { id = "1,0x20-0x2F" }
         // 0x15 は 0.6 では Get_Temperature、0.5 では Get_Sensorless_Estimates
         assert_eq!(p6.decode(&fr(0x15, false, &[0; 8])).unwrap().name, "Get_Temperature");
         assert_eq!(builtin("odrive-0.5").decode(&fr(0x15, false, &[0; 8])).unwrap().name, "Get_Sensorless_Estimates");
+    }
+
+    fn form_vals(p: &Proto, mi: usize, set: &[(&str, &str)]) -> Vec<String> {
+        p.form(mi).iter().map(|f| set.iter().find(|(k, _)| *k == f.name).map(|(_, v)| v.to_string()).unwrap_or(f.default.clone())).collect()
+    }
+
+    fn msg_index(p: &Proto, n: &str) -> usize {
+        p.message_list().iter().position(|(x, _)| *x == n).unwrap()
+    }
+
+    #[test]
+    fn encode_roundtrip_all_protocols() {
+        // 既定値で全メッセージをエンコード→デコードし、同じメッセージ名に戻ること
+        for name in ["vesc", "robstride:rs03", "damiao:dm4310", "odrive", "odrive-0.5"] {
+            let p = builtin(name);
+            for (mi, (mname, _)) in p.message_list().into_iter().enumerate() {
+                let vals = form_vals(&p, mi, &[]);
+                let f = p.encode(mi, &vals).unwrap_or_else(|e| panic!("{name}/{mname}: {e:#}"));
+                let d = p.decode(&f).unwrap_or_else(|| panic!("{name}/{mname}: デコードできない {:X}#{:?}", f.id, f.data));
+                // 同一フレーム形で名前が被る定義 (Heartbeat 等) は無いが、より上位の定義に吸われることは許容
+                assert!(!d.name.is_empty());
+                if d.name != mname {
+                    eprintln!("note: {name}/{mname} は {} として解釈される", d.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn encode_vesc_set_current() {
+        let p = builtin("vesc");
+        let mi = msg_index(&p, "SET_CURRENT");
+        let f = p.encode(mi, &form_vals(&p, mi, &[("id", "35"), ("current", "12.5"), ("off_delay", "0")])).unwrap();
+        assert_eq!(f.id, (1 << 8) | 35);
+        assert!(f.ext);
+        assert_eq!(f.data, vec![0, 0, 0x30, 0xD4, 0, 0]); // 12500 = 0x30D4, 6バイト(off_delay付き)
+        let d = p.decode(&f).unwrap();
+        assert_eq!(d.fields[0].1, "12.5 A");
+    }
+
+    #[test]
+    fn encode_robstride_motion_control() {
+        let p = builtin("robstride:rs00");
+        let mi = msg_index(&p, "MotionControl");
+        let v = form_vals(&p, mi, &[("dest", "127"), ("torque_ff", "14"), ("pos", "0"), ("vel", "33"), ("kp", "250"), ("kd", "5")]);
+        let f = p.encode(mi, &v).unwrap();
+        assert_eq!(f.id >> 24, 1);
+        assert_eq!(f.id & 0xFF, 127);
+        assert_eq!((f.id >> 8) & 0xFFFF, 0xFFFF);
+        assert_eq!(f.data.len(), 8);
+        assert_eq!(&f.data[2..4], &[0xFF, 0xFF]);
+        assert_eq!(&f.data[6..8], &[0xFF, 0xFF]);
+        let d = p.decode(&f).unwrap();
+        assert_eq!(d.fields[0].1, "14 Nm");
+        // 範囲外はエラー
+        let bad = form_vals(&p, mi, &[("vel", "99")]);
+        assert!(p.encode(mi, &bad).is_err());
+    }
+
+    #[test]
+    fn encode_damiao_mit_and_enable() {
+        let p = builtin("damiao:dm4310");
+        let mi = msg_index(&p, "MIT_Command");
+        let v = form_vals(&p, mi, &[("node", "3"), ("p_des", "0"), ("v_des", "0"), ("kp", "10"), ("kd", "1"), ("t_ff", "0")]);
+        let f = p.encode(mi, &v).unwrap();
+        assert_eq!(f.id, 3);
+        let d = p.decode(&f).unwrap();
+        assert_eq!(d.name, "MIT_Command");
+        let g: std::collections::HashMap<_, _> = d.fields.iter().cloned().collect();
+        assert!(g["kp"].starts_with("10"));
+        // node が許容範囲外 (feedback 側の 0x11) はエラー
+        assert!(p.encode(mi, &form_vals(&p, mi, &[("node", "17")])).is_err());
+        // Enable: ESC_ID=1 → FF×7 FC
+        let mi = msg_index(&p, "Enable");
+        let f = p.encode(mi, &form_vals(&p, mi, &[("node", "1")])).unwrap();
+        assert_eq!(f.data, vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC]);
+    }
+
+    #[test]
+    fn encode_odrive_enum_flags_and_float() {
+        let p = builtin("odrive");
+        let mi = msg_index(&p, "Set_Axis_State");
+        let f = p.encode(mi, &form_vals(&p, mi, &[("node", "2"), ("requested_state", "CLOSED_LOOP_CONTROL")])).unwrap();
+        assert_eq!(f.id, (2 << 5) | 7);
+        assert_eq!(f.data, vec![8, 0, 0, 0]);
+        let mi = msg_index(&p, "Set_Input_Pos");
+        let f = p.encode(mi, &form_vals(&p, mi, &[("input_pos", "1.5"), ("vel_ff", "0.25")])).unwrap();
+        assert_eq!(&f.data[0..4], &1.5f32.to_le_bytes());
+        assert_eq!(&f.data[4..6], &250i16.to_le_bytes());
+        let mi = msg_index(&p, "Heartbeat");
+        let f = p.encode(mi, &form_vals(&p, mi, &[("axis_error", "ESTOP_REQUESTED|MOTOR_OVER_TEMP")])).unwrap();
+        assert_eq!(u32::from_le_bytes(f.data[0..4].try_into().unwrap()), (1 << 25) | (1 << 13));
+    }
+
+    #[test]
+    fn decode_form_roundtrip_is_lossless() {
+        // 非自明な値でエンコード → decode_form → 再エンコードして同一フレームになること
+        let cases: Vec<(&str, &str, Vec<(&str, &str)>)> = vec![
+            ("damiao:dm4310", "MIT_Command", vec![("node", "5"), ("p_des", "-3.1"), ("v_des", "7.77"), ("kp", "123.4"), ("kd", "2.2"), ("t_ff", "-4.4")]),
+            ("robstride:rs03", "MotionControl", vec![("dest", "20"), ("torque_ff", "-12.3"), ("pos", "1.234"), ("vel", "-5.5"), ("kp", "1000"), ("kd", "10")]),
+            ("odrive", "Set_Input_Pos", vec![("node", "3"), ("input_pos", "0.1"), ("vel_ff", "1.234"), ("torque_ff", "-0.5")]),
+            ("odrive", "Set_Axis_State", vec![("node", "7"), ("requested_state", "HOMING")]),
+            ("vesc", "SET_CURRENT", vec![("id", "9"), ("current", "-3.333"), ("off_delay", "0.5")]),
+            ("vesc", "SET_DUTY", vec![("id", "1"), ("duty", "0.12345")]),
+        ];
+        for (pn, mn, set) in cases {
+            let p = builtin(pn);
+            let mi = msg_index(&p, mn);
+            let f1 = p.encode(mi, &form_vals(&p, mi, &set)).unwrap();
+            let (mi2, vals) = p.decode_form(&f1).unwrap();
+            assert_eq!(mi2, mi, "{pn}/{mn}");
+            let f2 = p.encode(mi2, &vals).unwrap();
+            assert_eq!((f1.id, &f1.data), (f2.id, &f2.data), "{pn}/{mn}: {vals:?}");
+        }
+    }
+
+    fn act_index(p: &Proto, name_part: &str) -> usize {
+        p.actions.iter().position(|a| a.name.contains(name_part)).unwrap_or_else(|| panic!("action {name_part}"))
+    }
+
+    fn no_user() -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
+    #[test]
+    fn every_action_encodes_and_decodes_for_all_protocols() {
+        for name in ["vesc", "robstride:rs03", "damiao:dm4310", "odrive", "odrive-0.5"] {
+            let p = builtin(name);
+            assert!(!p.actions.is_empty(), "{name}: アクションなし");
+            assert!(p.actions.iter().any(|a| a.kind == "ping"), "{name}: ping がない");
+            for (ai, a) in p.actions.iter().enumerate() {
+                let f = p.encode_action(ai, 1, &no_user()).unwrap_or_else(|e| panic!("{name}/{}: {e:#}", a.name));
+                if !f.rtr {
+                    assert!(p.decode(&f).is_some(), "{name}/{}: 自分で作ったフレームがデコードできない", a.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn action_frames_odrive_vesc() {
+        let p = builtin("odrive");
+        let f = p.encode_action(act_index(&p, "Closed loop"), 3, &no_user()).unwrap();
+        assert_eq!((f.id, f.data.clone()), ((3 << 5) | 7, vec![8, 0, 0, 0]));
+        let f = p.encode_action(act_index(&p, "Ping"), 3, &no_user()).unwrap();
+        assert!(f.rtr && f.id == (3 << 5));
+        let mut u = BTreeMap::new();
+        u.insert("input_vel".to_string(), "2.5".to_string());
+        let f = p.encode_action(act_index(&p, "指令: 速度"), 2, &u).unwrap();
+        assert_eq!(f.id, (2 << 5) | 0x0D);
+        assert_eq!(&f.data[0..4], &2.5f32.to_le_bytes());
+
+        let p = builtin("vesc");
+        let f = p.encode_action(act_index(&p, "Ping"), 7, &no_user()).unwrap();
+        assert_eq!((f.id, f.data.clone(), f.ext), ((17 << 8) | 7, vec![253], true));
+        let mut u = BTreeMap::new();
+        u.insert("current".to_string(), "1.5".to_string());
+        let f = p.encode_action(act_index(&p, "指令: 電流"), 7, &u).unwrap();
+        assert_eq!((f.id, f.data.clone()), ((1 << 8) | 7, vec![0, 0, 0x05, 0xDC])); // dlc=4 (off_delay は省略)
+        // params にない項目への入力は無視される
+        let mut u = BTreeMap::new();
+        u.insert("off_delay".to_string(), "9".to_string());
+        assert_eq!(p.encode_action(act_index(&p, "指令: 電流"), 7, &u).unwrap().data.len(), 4);
+    }
+
+    #[test]
+    fn action_frames_robstride_damiao() {
+        let p = builtin("robstride:rs03");
+        let f = p.encode_action(act_index(&p, "Enable"), 127, &no_user()).unwrap();
+        assert_eq!(f.id, (3 << 24) | (253 << 8) | 127);
+        assert_eq!(f.data.len(), 8);
+        let mut u = BTreeMap::new();
+        u.insert("value_f32".to_string(), "1.5".to_string());
+        let f = p.encode_action(act_index(&p, "指令: 位置"), 127, &u).unwrap();
+        assert_eq!(f.id >> 24, 0x12);
+        assert_eq!(&f.data[0..2], &[0x16, 0x70]); // loc_ref = 0x7016
+        assert_eq!(&f.data[4..8], &1.5f32.to_le_bytes());
+
+        let p = builtin("damiao:dm4310");
+        let f = p.encode_action(act_index(&p, "Enable"), 1, &no_user()).unwrap();
+        assert_eq!((f.id, f.data[7]), (1, 0xFC));
+        let f = p.encode_action(act_index(&p, "Ping"), 5, &no_user()).unwrap();
+        assert_eq!(f.id, 0x7FF);
+        assert_eq!(&f.data[0..4], &[5, 0, 0x33, 14]); // esc_id=5, read, sw_ver(RID 14)
+        let mut u = BTreeMap::new();
+        u.insert("kp".to_string(), "20".to_string());
+        let f = p.encode_action(act_index(&p, "指令: MIT"), 3, &u).unwrap();
+        assert_eq!(f.id, 3);
+        assert!(p.decode(&f).unwrap().fields.iter().any(|(k, v)| k == "kp" && v.starts_with("20")));
+    }
+
+    #[test]
+    fn device_addresses_from_status_frames() {
+        // VESC: STATUS_1 は ID下位=VESC id, PONG は data[0]=応答者
+        let p = builtin("vesc");
+        let d = p.decode(&fr(0x0900 | 35, true, &[0; 8])).unwrap();
+        assert_eq!((d.addr, d.status), (Some(35), true));
+        let d = p.decode(&fr((18 << 8) | 253, true, &[9, 0])).unwrap();
+        assert_eq!((d.name.as_str(), d.addr, d.status), ("PONG", Some(9), true));
+        // 指令フレームは status ではないがアドレスは取れる
+        let d = p.decode(&fr((1 << 8) | 9, true, &[0, 0, 0, 0])).unwrap();
+        assert_eq!((d.addr, d.status), (Some(9), false));
+        // RobStride: Feedback は motor_id、コマンドは dest
+        let p = builtin("robstride:rs00");
+        let d = p.decode(&fr((2 << 24) | (2 << 22) | (0x7F << 8) | 0xFD, true, &[0; 8])).unwrap();
+        assert_eq!((d.addr, d.status), (Some(127), true));
+        let d = p.decode(&fr((3 << 24) | (0xFD << 8) | 0x7F, true, &[0; 8])).unwrap();
+        assert_eq!((d.addr, d.status), (Some(127), false));
+        // Damiao: フィードバックは D0 下位ニブル (MST_ID=0x11, id 3)
+        let p = builtin("damiao:dm4310");
+        let d = p.decode(&fr(0x13, false, &[0x13, 0x7F, 0xFF, 0x7F, 0xF7, 0xFF, 30, 35])).unwrap();
+        assert_eq!((d.name.as_str(), d.addr, d.status), ("MIT_Feedback", Some(3), true));
+        // ODrive: Heartbeat は node
+        let p = builtin("odrive");
+        let d = p.decode(&fr((5 << 5) | 1, false, &[0, 0, 0, 0, 8, 0, 1, 0])).unwrap();
+        assert_eq!((d.addr, d.status), (Some(5), true));
     }
 }

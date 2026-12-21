@@ -7,7 +7,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Cell, Paragraph, Row, Table, TableState, Tabs},
+    widgets::{Block, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState, Tabs, Wrap},
 };
 
 fn id_color(id: u32) -> Color {
@@ -26,19 +26,97 @@ fn id_color(id: u32) -> Color {
 
 pub fn draw(t: &mut Term, app: &mut App) {
     let [head, body, foot] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(3), Constraint::Length(2)]).areas(t.area());
+        Layout::vertical([Constraint::Length(3), Constraint::Min(3), Constraint::Length(3)]).areas(t.area());
 
     draw_head(t, app, head);
     match app.tab {
         Tab::Trace => draw_trace(t, app, body),
         Tab::Messages => draw_msgs(t, app, body),
+        Tab::Devices => draw_devices(t, app, body),
         Tab::Transmit => draw_tx(t, app, body),
     }
     draw_foot(t, app, foot);
+    if app.builder.is_some() {
+        draw_builder(t, app, body);
+    }
+}
+
+fn draw_builder(t: &mut Term, app: &App, area: Rect) {
+    let Some(b) = &app.builder else { return };
+    let proto = &app.protos[b.proto];
+    let w = area.width.saturating_sub(4).min(110);
+    let h = area.height.saturating_sub(2).max(8);
+    let r = Rect::new(area.x + (area.width.saturating_sub(w)) / 2, area.y + 1, w, h.min(area.height));
+    t.render_widget(Clear, r);
+    match b.stage {
+        crate::app::BuildStage::Pick => {
+            let items: Vec<ListItem> = proto
+                .message_list()
+                .into_iter()
+                .map(|(n, d)| {
+                    ListItem::new(Line::from(vec![
+                        Span::styled(format!("{n:<26}"), Style::new().bold()),
+                        Span::styled(d.to_string(), Style::new().fg(Color::DarkGray)),
+                    ]))
+                })
+                .collect();
+            let list = List::new(items)
+                .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+                .block(Block::bordered().title(format!(" 送信メッセージを選択 [{}]  ↑↓:選択  Enter:決定  Esc:閉じる ", proto.name)));
+            t.render_stateful_widget(list, r, &mut ListState::default().with_selected(Some(b.pick)));
+        }
+        crate::app::BuildStage::Form => {
+            let editing = b.edit.is_some();
+            let name = b.title.clone().unwrap_or_else(|| proto.message_list().get(b.msg).map(|x| x.0).unwrap_or("").to_string());
+            let [form, prev] = Layout::vertical([Constraint::Min(4), Constraint::Length(4)]).areas(r);
+            let mut lines: Vec<Line> = Vec::new();
+            let namew = b.specs.iter().map(|s| s.name.len()).max().unwrap_or(6).max(10);
+            for (i, s) in b.specs.iter().enumerate() {
+                let sel = i == b.sel;
+                let st = if sel { Style::new().fg(Color::Black).bg(Color::Yellow).bold() } else { Style::new().bold() };
+                let cursor = if sel { "█" } else { "" };
+                lines.push(Line::from(vec![
+                    Span::raw(if sel { "▶ " } else { "  " }),
+                    Span::styled(format!("{:<namew$}", s.name), Style::new().fg(Color::Cyan)),
+                    Span::raw(" = "),
+                    Span::styled(format!("{}{cursor}", b.vals[i]), st),
+                    Span::styled(format!("    {}", s.hint), Style::new().fg(Color::DarkGray)),
+                ]));
+            }
+            let sel = b.sel == b.specs.len();
+            lines.push(Line::from(vec![
+                Span::raw(if sel { "▶ " } else { "  " }),
+                Span::styled(format!("{:<namew$}", "period[ms]"), Style::new().fg(Color::Cyan)),
+                Span::raw(" = "),
+                Span::styled(format!("{}{}", b.period, if sel { "█" } else { "" }), if sel { Style::new().fg(Color::Black).bg(Color::Yellow).bold() } else { Style::new().bold() }),
+                Span::styled("    空=1回だけ送信 / 数値=その周期で送り続ける", Style::new().fg(Color::DarkGray)),
+            ]));
+            t.render_widget(
+                Paragraph::new(lines).block(Block::bordered().title(format!(" {}{name} [{}]  ↑↓/Tab:項目  Enter:{}  Esc:{} ", if editing { "編集: " } else { "" }, proto.name, if editing { "更新" } else if b.action.is_some() { "実行" } else { "ジョブ追加" }, if editing || b.action.is_some() { "キャンセル" } else { "戻る" }))),
+                form,
+            );
+            let pl = match app.builder_preview() {
+                Some(Ok(f)) => {
+                    let dec = proto.decode(&f).map(|d| d.summary()).unwrap_or_default();
+                    vec![
+                        Line::from(vec![
+                            Span::styled("→ ", Style::new().fg(Color::LightGreen)),
+                            Span::styled(format!("{}#{}", f.id_str(), f.data.iter().map(|b| format!("{b:02X}")).collect::<String>()), Style::new().bold()),
+                            Span::styled(format!("  ({} / DLC {})", if f.ext { "EXT" } else { "STD" }, f.data.len()), Style::new().fg(Color::DarkGray)),
+                        ]),
+                        Line::from(Span::styled(dec, Style::new().fg(Color::LightCyan))),
+                    ]
+                }
+                Some(Err(e)) => vec![Line::from(Span::styled(format!("✗ {e:#}"), Style::new().fg(Color::Red)))],
+                None => vec![],
+            };
+            t.render_widget(Paragraph::new(pl).wrap(Wrap { trim: true }).block(Block::bordered().title(" プレビュー ")), prev);
+        }
+    }
 }
 
 fn draw_head(t: &mut Term, app: &App, area: Rect) {
-    let [tabs, info] = Layout::horizontal([Constraint::Length(36), Constraint::Min(10)]).areas(area);
+    let [tabs, info] = Layout::horizontal([Constraint::Length(48), Constraint::Min(10)]).areas(area);
     let idx = Tab::ALL.iter().position(|x| *x == app.tab).unwrap_or(0);
     t.render_widget(
         Tabs::new(Tab::ALL.map(|x| x.title()))
@@ -241,27 +319,31 @@ fn draw_tx(t: &mut Term, app: &mut App, area: Rect) {
                 Cell::from(per),
                 Cell::from(state).style(style),
                 Cell::from(j.sent.to_string()),
+                Cell::from(app.decode(&j.frame).map(|d| d.summary()).unwrap_or_default()).style(Style::new().fg(Color::LightCyan)),
             ])
         })
         .collect();
     let table = Table::new(
         rows,
-        [Constraint::Min(30), Constraint::Length(10), Constraint::Length(8), Constraint::Length(8)],
+        [Constraint::Length(30), Constraint::Length(10), Constraint::Length(8), Constraint::Length(8), Constraint::Min(10)],
     )
-    .header(header(&["Frame (ID#DATA[@ms])", "Period", "State", "Sent"]))
+    .header(header(&["Frame (ID#DATA[@ms])", "Period", "State", "Sent", "Decoded"]))
     .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-    .block(Block::bordered().title(" Transmit  (a:追加  Enter:1回送信  Space:周期ON/OFF  d:削除) "));
+    .block(Block::bordered().title(" Transmit  (a:手入力  m:定義から作成  e:編集  P:プロトコル  Enter:1回送信  Space:周期ON/OFF  d:削除) "));
     let mut st = TableState::default().with_selected(if app.tx_jobs.is_empty() { None } else { Some(app.tx_sel) });
     t.render_stateful_widget(table, area, &mut st);
 }
 
 fn draw_foot(t: &mut Term, app: &App, area: Rect) {
-    let [l1, l2] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+    let [l1, l2] = Layout::vertical([Constraint::Length(1), Constraint::Length(2)]).areas(area);
     match &app.mode {
         Mode::Input(kind, buf) => {
             let label = match kind {
                 InputKind::Filter => "filter (例: 100-1FF,!123 / 空で解除) > ",
                 InputKind::TxAdd => "tx (例: 123#DEADBEEF@100) > ",
+                InputKind::DevAdd => "デバイス (例: 5 / odrive:1 / robstride:rs03:0x7F) > ",
+                InputKind::DevProto => "このデバイスのプロトコル (例: vesc, odrive, damiao:dm4340) > ",
+                InputKind::TxEdit => "tx 編集 (ID#DATA[@ms]) > ",
                 InputKind::Protocol => "decode (空=OFF 例: odrive, vesc, damiao, robstride:rs03) > ",
                 InputKind::Bitrate => "bitrate [bps] (例: 500000, 250k, 1M) > ",
                 InputKind::SavePreset => "プリセット名 (default で自動読込) > ",
@@ -280,11 +362,171 @@ fn draw_foot(t: &mut Term, app: &App, area: Rect) {
             t.render_widget(Paragraph::new(app.status.clone()).fg(Color::Yellow), l1);
             t.render_widget(
                 Paragraph::new(
-                    "Tab/1-3:画面  p:停止  c:クリア  /:フィルタ  s:ログ保存  b:ビットレート  w:プリセット保存  x:送信  ↑↓:移動  q:終了",
+                    "←→/Tab/1-4:画面  p:停止  c:クリア  /:フィルタ  s:ログ保存  b:ビットレート  d/P:プロトコル  w:プリセット保存  x:手入力送信  m:定義から送信  ↑↓:移動  q:終了",
                 )
+                .wrap(Wrap { trim: true })
                 .dark_gray(),
                 l2,
             );
         }
     }
+}
+
+fn age_text(now: f64, ts: Option<f64>) -> String {
+    match ts {
+        Some(t) => {
+            let a = (now - t).max(0.0);
+            if a < 10.0 { format!("{a:.1}s") } else { format!("{:.0}s", a) }
+        }
+        None => "-".into(),
+    }
+}
+
+fn draw_devices(t: &mut Term, app: &mut App, area: Rect) {
+    let now = app.now();
+    app.dev_sel = app.dev_sel.min(app.devices.len().saturating_sub(1));
+    let [main, help] = Layout::vertical([Constraint::Min(8), Constraint::Length(3)]).areas(area);
+    let [top, bottom] = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(main);
+    let left_w = (area.width as u32 * 45 / 100).clamp(46, 72) as u16;
+    let [left, right] = Layout::horizontal([Constraint::Length(left_w), Constraint::Min(20)]).areas(top);
+    let list_focus = !app.dev_focus_actions;
+    let focus_style = |f: bool| if f { Style::new().fg(Color::Cyan) } else { Style::new().fg(Color::DarkGray) };
+
+    // --- 操作説明 (タイトルに詰めると狭い端末で隠れるので、専用の行に出す)
+    let (hl, dl) = (Style::new().fg(Color::Cyan).bold(), Style::new().fg(Color::DarkGray));
+    let help_lines = vec![
+        Line::from(vec![
+            Span::styled(" [一覧] ", if list_focus { hl } else { dl }),
+            Span::styled("↑↓:選択  Enter/f:アクションへ  n:追加 (例 odrive:1)  t:プロトコル変更  Del:削除", if list_focus { Style::new() } else { dl }),
+        ]),
+        Line::from(vec![
+            Span::styled(" [操作] ", if !list_focus { hl } else { dl }),
+            Span::styled("↑↓:選択  Enter:実行/値入力  Space:周期ON/OFF  f:一覧へ", if !list_focus { Style::new() } else { dl }),
+        ]),
+        Line::from(Span::styled(" ping=疎通確認  poll=状態取得  cmd=指令値 (周期にするとその間隔で送り続けます)", dl)),
+    ];
+    t.render_widget(Paragraph::new(help_lines), help);
+
+    // --- デバイス一覧
+    let rows: Vec<Row> = app
+        .devices
+        .values()
+        .map(|d| {
+            let alive = d.last_seen.is_some_and(|t| now - t < 2.0);
+            let ping = d.ping_rtt_ms.map(|r| format!("{r:.1}ms")).or_else(|| d.ping_sent.map(|_| "…".to_string())).unwrap_or_else(|| "-".into());
+            Row::new(vec![
+                Cell::from(if alive { "●" } else { "○" }).style(Style::new().fg(if alive { Color::LightGreen } else { Color::DarkGray })),
+                Cell::from(app.protos[d.proto].name.clone()).style(Style::new().fg(Color::LightCyan)),
+                Cell::from(format!("{} (0x{:X})", d.addr, d.addr)),
+                Cell::from(age_text(now, d.last_seen)),
+                Cell::from(d.rx.to_string()),
+                Cell::from(ping),
+            ])
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(2),
+            Constraint::Length(17),
+            Constraint::Length(11),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Min(6),
+        ],
+    )
+    .header(header(&["", "Protocol", "Addr", "Age", "Rx", "Ping"]))
+    .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+    .block(Block::bordered().border_style(focus_style(list_focus)).title(format!(" Devices ({}) ", app.devices.len())));
+    let mut st = TableState::default().with_selected(if app.devices.is_empty() { None } else { Some(app.dev_sel) });
+    t.render_stateful_widget(table, left, &mut st);
+
+    // --- 状態パネル
+    let mut lines: Vec<Line> = Vec::new();
+    let sel = app.sel_device();
+    let title = match sel {
+        Some(d) => format!(" {} · {} (0x{:X}) ", app.protos[d.proto].name, d.addr, d.addr),
+        None => " Device ".into(),
+    };
+    match sel {
+        None => {
+            lines.push(Line::from(""));
+            if app.active.is_some() {
+                lines.push(Line::from("  デバイス未検出。状態報告を受信すると自動で一覧に追加されます。".dark_gray()));
+            } else {
+                lines.push(Line::from("  d でプロトコルを選ぶと、そのプロトコルの状態報告からデバイスを自動検出します。".dark_gray()));
+            }
+            lines.push(Line::from("  n で「プロトコル名:アドレス」(例 odrive:1, vesc:35) を入力して手動追加もできます。".dark_gray()));
+            lines.push(Line::from("  デバイスごとにプロトコルを持つので、種類の違うデバイスを同じバスで扱えます。".dark_gray()));
+        }
+        Some(d) => {
+            if let Some(r) = d.ping_rtt_ms {
+                lines.push(Line::from(vec![Span::styled("ping ", Style::new().fg(Color::DarkGray)), Span::styled(format!("応答あり {r:.1} ms"), Style::new().fg(Color::LightGreen).bold())]));
+            } else if d.ping_sent.is_some() {
+                lines.push(Line::from(Span::styled("ping 応答待ち…", Style::new().fg(Color::Yellow))));
+            }
+            for pass in [true, false] {
+                for m in d.msgs.iter().filter(|m| m.status == pass) {
+                    let mut spans = vec![Span::styled(
+                        format!("{}{} ({}) ", if pass { "" } else { "▷ " }, m.name, age_text(now, Some(m.ts))),
+                        Style::new().fg(if pass { Color::LightCyan } else { Color::Gray }).bold(),
+                    )];
+                    for (k, v) in &m.fields {
+                        spans.push(Span::styled(format!("{k}="), Style::new().fg(Color::DarkGray)));
+                        spans.push(Span::raw(format!("{v}  ")));
+                    }
+                    lines.push(Line::from(spans));
+                }
+            }
+            if d.msgs.is_empty() {
+                lines.push(Line::from("  (まだ受信なし。Ping で確認できます)".dark_gray()));
+            }
+        }
+    }
+    t.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(Block::bordered().title(title)), right);
+
+    // --- アクション一覧 (選択中デバイスのプロトコルのもの)
+    let Some((pi, addr)) = app.sel_dev() else {
+        t.render_widget(
+            Paragraph::new("  デバイスを選択 / 追加すると、そのデバイスのプロトコルのアクションが表示されます。".dark_gray())
+                .block(Block::bordered().border_style(focus_style(!list_focus)).title(" Actions ")),
+            bottom,
+        );
+        return;
+    };
+    let proto = &app.protos[pi];
+    let rows: Vec<Row> = proto
+        .actions
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let params: Vec<String> = proto.action_form(i).into_iter().map(|f| f.name).collect();
+            let (kc, kt) = match a.kind.as_str() {
+                "ping" => (Color::LightMagenta, "ping"),
+                "poll" => (Color::LightBlue, "poll"),
+                _ => (Color::LightYellow, "cmd"),
+            };
+            let run = app.action_job((pi, addr), i).map(|j| match (j.active, j.period_ms) {
+                (true, Some(p)) => format!("● {p}ms"),
+                _ => "○ stop".to_string(),
+            });
+            Row::new(vec![
+                Cell::from(kt).style(Style::new().fg(kc)),
+                Cell::from(a.name.clone()).style(Style::new().bold()),
+                Cell::from(if params.is_empty() { "-".to_string() } else { params.join(", ") }),
+                Cell::from(run.clone().unwrap_or_default()).style(Style::new().fg(if run.as_deref().is_some_and(|r| r.starts_with('●')) { Color::LightGreen } else { Color::DarkGray })),
+                Cell::from(a.description.clone()).style(Style::new().fg(Color::DarkGray)),
+            ])
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [Constraint::Length(5), Constraint::Length(28), Constraint::Length(28), Constraint::Length(10), Constraint::Min(10)],
+    )
+    .header(header(&["Kind", "Action", "Params", "Periodic", "Description"]))
+    .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+    .block(Block::bordered().border_style(focus_style(!list_focus)).title(format!(" Actions · {} ", proto.name)));
+    app.act_sel = app.act_sel.min(proto.actions.len().saturating_sub(1));
+    let mut st = TableState::default().with_selected(if proto.actions.is_empty() { None } else { Some(app.act_sel) });
+    t.render_stateful_widget(table, bottom, &mut st);
 }

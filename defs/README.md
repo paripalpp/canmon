@@ -8,6 +8,7 @@
 name = "myproto"
 description = "説明"
 extended = true            # true: 拡張IDのみ / false: 標準IDのみ / 省略: 両方
+default_dlc = 8            # 送信フレーム生成時の既定DLC (メッセージの dlc が優先。省略時は必要なバイト数)
 default_model = "a"        # [model.*] がある場合、モデル省略時に使うもの
 [protocol.vars]            # range などで使う変数 (モデルごとに上書き可)
 vmax = 30.0
@@ -39,6 +40,35 @@ values = { "0" = "Off", "0x10" = "On" }   # 列挙
 flags = { "0" = "OverTemp", "3" = "Stall" }  # ビットフラグ (立っているビット名を | で連結)
 format = "hex"             # 16進表示
 from = "id"                # IDのビットから取る (start は IDのLSBから数える)
+```
+
+## 送信メッセージの生成
+
+TUI の `m` で、定義から送信フレームを作れる。`when` で固定されていないIDフィールド (ノードID・宛先など) と全シグナルが入力項目になり、
+`match_data` のバイトは自動で埋まる。物理値→生値は `scale/offset` または `range` の逆変換で、範囲外はエラー。
+`order = "be"` のビット詰め (Damiao の12bit等) やID内シグナルにも対応している。
+
+## デバイスとアクション (Devices タブ)
+
+```toml
+[protocol]
+address = "node"          # デバイスのアドレスになる IDフィールド名 (または シグナル名)
+
+[[message]]
+name = "Heartbeat"
+status = true             # デバイスからの状態報告。受信するとデバイス一覧に載り、最新値を保持する
+device = "motor_id"       # このメッセージだけアドレスの取り方を変える (IDフィールド名/シグナル名)
+
+[[action]]
+name = "Closed loop へ"
+message = "Set_Axis_State"
+kind = "command"          # ping / poll / command
+set = { requested_state = "CLOSED_LOOP_CONTROL" }   # 固定値
+params = ["input_vel"]    # 実行時に入力する項目。省略時は set/address 以外の全項目。[] なら入力なし
+address = "node"          # デバイスのアドレスを入れる項目 (省略時はメッセージの device / protocol の address)
+rtr = true                # リモートフレームで送る (ODrive の Get_* 要求など)
+dlc = 4                   # DLC固定。収まらないシグナルは省略される
+period_ms = 100           # 周期実行 (Space) の既定周期
 ```
 
 ## 確認方法

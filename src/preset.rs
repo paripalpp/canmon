@@ -22,6 +22,9 @@ pub struct Preset {
     pub protocol: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
+    /// 登録デバイス ("プロトコル名:アドレス" 例: odrive:1)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
     /// 送信ジョブ (`ID#DATA[@ms]`)。起動時は停止状態で読み込む。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tx: Vec<String>,

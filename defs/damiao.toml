@@ -15,6 +15,8 @@
 name = "damiao"
 description = "DAMIAO DM motors (std ID; MIT/PosVel/Vel/ForcePos + registers)"
 extended = false
+address = "node"
+default_dlc = 8
 default_model = "dm4310"
 
 [protocol.vars]
@@ -104,6 +106,7 @@ match_data = "FF FF FF FF FF FF FF FB"
 
 [[message]]
 name = "Register_Request"
+device = "esc_id"
 description = "レジスタ読出し/書込み/保存要求 (ID 0x7FF)。値は u32 と float の両解釈を表示 (RID 7-10,13-16,35-36 は u32、他は float)"
 when = { mode = 7, node = 255 }
 
@@ -137,6 +140,8 @@ type = "f"
 
 [[message]]
 name = "Register_Read_Reply"
+device = "esc_id"
+status = true
 description = "レジスタ応答 (ID=MST_ID)"
 when = { mode = "0-6" }
 match_data = "?? 00 33"
@@ -171,6 +176,8 @@ type = "f"
 
 [[message]]
 name = "Register_Write_Reply"
+device = "esc_id"
+status = true
 description = "レジスタ応答 (ID=MST_ID)"
 when = { mode = "0-6" }
 match_data = "?? 00 55"
@@ -323,6 +330,8 @@ unit = "Nm"
 
 [[message]]
 name = "MIT_Feedback"
+device = "id_lo"
+status = true
 description = "MITモードのフィードバック (ID=MST_ID, 0 または 0x10 以上を仮定)"
 when = { mode = 0, node = "0,16-255" }
 
@@ -376,4 +385,85 @@ start = 56
 len = 8
 order = "be"
 unit = "degC"
+
+# ---------------------------------------------------------------- Devices タブのアクション
+# kind: ping = 疎通確認 / poll = 状態取得 (周期実行可) / command = 指令値。set は固定値、params は実行時に入力する項目。
+
+[[action]]
+name = "Ping (sw_ver 読出し)"
+message = "Register_Request"
+kind = "ping"
+description = "レジスタ sw_ver を読む。応答が返れば疎通OK"
+address = "esc_id"
+set = { cmd = "read", rid = "sw_ver" }
+params = []
+
+[[action]]
+name = "フィードバック更新 (refresh)"
+message = "Register_Request"
+kind = "poll"
+description = "0xCC: 状態フレームを1回要求 (周期実行でポーリング)"
+address = "esc_id"
+set = { cmd = "refresh", rid = "UV_Value" }
+params = []
+period_ms = 50
+
+[[action]]
+name = "Enable"
+message = "Enable"
+kind = "command"
+description = "有効化"
+params = []
+
+[[action]]
+name = "Disable"
+message = "Disable"
+kind = "command"
+description = "無効化"
+params = []
+
+[[action]]
+name = "零点設定"
+message = "SetZero"
+kind = "command"
+description = "現在位置を零点に (保存は別途)"
+params = []
+
+[[action]]
+name = "エラークリア"
+message = "ClearError"
+kind = "command"
+params = []
+
+[[action]]
+name = "指令: MIT"
+message = "MIT_Command"
+kind = "command"
+description = "p/v/kp/kd/t_ff を一括指令 (周期送信推奨)"
+params = ["p_des", "v_des", "kp", "kd", "t_ff"]
+period_ms = 10
+
+[[action]]
+name = "指令: 位置速度"
+message = "PosVel_Command"
+kind = "command"
+description = "位置速度モード (ID=0x100+ESC_ID)"
+params = ["p_des", "v_des"]
+period_ms = 20
+
+[[action]]
+name = "指令: 速度"
+message = "Vel_Command"
+kind = "command"
+description = "速度モード (ID=0x200+ESC_ID)"
+params = ["v_des"]
+period_ms = 20
+
+[[action]]
+name = "指令: 力位置"
+message = "ForcePos_Command"
+kind = "command"
+description = "力位置モード (ID=0x300+ESC_ID)"
+params = ["p_des", "v_des", "i_des"]
+period_ms = 20
 

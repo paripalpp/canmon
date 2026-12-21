@@ -7,6 +7,7 @@
 name = "odrive-0.5"
 description = "ODrive CAN Simple, fw 0.5.x (11bit: node<<5|cmd)"
 extended = false
+address = "node"
 
 [protocol.id_fields]
 node = "10:5"
@@ -14,6 +15,7 @@ cmd = "4:0"
 
 [[message]]
 name = "Heartbeat"
+status = true
 when = { cmd = 1 }
 
 [[message.signal]]
@@ -58,6 +60,7 @@ when = { cmd = 2 }
 
 [[message]]
 name = "Get_Motor_Error"
+status = true
 when = { cmd = 3 }
 
 [[message.signal]]
@@ -68,6 +71,7 @@ format = "hex"
 
 [[message]]
 name = "Get_Encoder_Error"
+status = true
 when = { cmd = 4 }
 
 [[message.signal]]
@@ -78,6 +82,7 @@ flags = { "0" = "UNSTABLE_GAIN", "1" = "CPR_POLEPAIRS_MISMATCH", "2" = "NO_RESPO
 
 [[message]]
 name = "Get_Sensorless_Error"
+status = true
 when = { cmd = 5 }
 
 [[message.signal]]
@@ -107,6 +112,7 @@ values = { "0" = "UNDEFINED", "1" = "IDLE", "2" = "STARTUP_SEQUENCE", "3" = "FUL
 
 [[message]]
 name = "Get_Encoder_Estimates"
+status = true
 when = { cmd = 9 }
 
 [[message.signal]]
@@ -125,6 +131,7 @@ unit = "rev/s"
 
 [[message]]
 name = "Get_Encoder_Count"
+status = true
 when = { cmd = 10 }
 
 [[message.signal]]
@@ -274,6 +281,7 @@ type = "f"
 
 [[message]]
 name = "Get_Iq"
+status = true
 when = { cmd = 20 }
 
 [[message.signal]]
@@ -292,6 +300,7 @@ unit = "A"
 
 [[message]]
 name = "Get_Sensorless_Estimates"
+status = true
 when = { cmd = 21 }
 
 [[message.signal]]
@@ -314,6 +323,7 @@ when = { cmd = 22 }
 
 [[message]]
 name = "Get_Bus_Voltage_Current"
+status = true
 when = { cmd = 23 }
 
 [[message.signal]]
@@ -372,6 +382,7 @@ type = "f"
 
 [[message]]
 name = "Get_ADC_Voltage"
+status = true
 when = { cmd = 28 }
 
 [[message.signal]]
@@ -383,6 +394,7 @@ unit = "V"
 
 [[message]]
 name = "Get_Controller_Error"
+status = true
 when = { cmd = 29 }
 
 [[message.signal]]
@@ -390,4 +402,134 @@ name = "controller_error"
 start = 0
 len = 32
 flags = { "0" = "OVERSPEED", "1" = "INVALID_INPUT_MODE", "2" = "UNSTABLE_GAIN", "3" = "INVALID_MIRROR_AXIS", "4" = "INVALID_LOAD_ENCODER", "5" = "INVALID_ESTIMATE", "6" = "INVALID_CIRCULAR_RANGE", "7" = "SPINOUT_DETECTED" }
+
+# ---------------------------------------------------------------- Devices タブのアクション
+# kind: ping = 疎通確認 / poll = 状態取得 (周期実行可) / command = 指令値。set は固定値、params は実行時に入力する項目。
+
+[[action]]
+name = "Ping (エンコーダ推定 要求)"
+message = "Get_Encoder_Estimates"
+kind = "ping"
+description = "RTR 要求。応答が返れば疎通OK"
+rtr = true
+
+[[action]]
+name = "取得: エンコーダ推定"
+message = "Get_Encoder_Estimates"
+kind = "poll"
+description = "Get_Encoder_Estimates を RTR で要求"
+rtr = true
+period_ms = 100
+
+[[action]]
+name = "取得: エンコーダカウント"
+message = "Get_Encoder_Count"
+kind = "poll"
+description = "Get_Encoder_Count を RTR で要求"
+rtr = true
+period_ms = 100
+
+[[action]]
+name = "取得: Iq"
+message = "Get_Iq"
+kind = "poll"
+description = "Get_Iq を RTR で要求"
+rtr = true
+period_ms = 100
+
+[[action]]
+name = "取得: バス電圧/電流"
+message = "Get_Bus_Voltage_Current"
+kind = "poll"
+description = "Get_Bus_Voltage_Current を RTR で要求"
+rtr = true
+period_ms = 500
+
+[[action]]
+name = "取得: モータエラー"
+message = "Get_Motor_Error"
+kind = "poll"
+description = "Get_Motor_Error を RTR で要求"
+rtr = true
+period_ms = 500
+
+[[action]]
+name = "取得: コントローラエラー"
+message = "Get_Controller_Error"
+kind = "poll"
+description = "Get_Controller_Error を RTR で要求"
+rtr = true
+period_ms = 500
+
+[[action]]
+name = "Closed loop へ"
+message = "Set_Axis_Requested_State"
+kind = "command"
+set = { requested_state = "CLOSED_LOOP_CONTROL" }
+
+[[action]]
+name = "Idle へ"
+message = "Set_Axis_Requested_State"
+kind = "command"
+set = { requested_state = "IDLE" }
+
+[[action]]
+name = "軸状態を設定"
+message = "Set_Axis_Requested_State"
+kind = "command"
+params = ["requested_state"]
+
+[[action]]
+name = "制御モード設定"
+message = "Set_Controller_Modes"
+kind = "command"
+params = ["control_mode", "input_mode"]
+
+[[action]]
+name = "指令: 位置"
+message = "Set_Input_Pos"
+kind = "command"
+description = "位置指令 [rev]"
+params = ["input_pos", "vel_ff", "torque_ff"]
+period_ms = 50
+
+[[action]]
+name = "指令: 速度"
+message = "Set_Input_Vel"
+kind = "command"
+description = "速度指令 [rev/s]"
+params = ["input_vel", "torque_ff"]
+period_ms = 50
+
+[[action]]
+name = "指令: トルク"
+message = "Set_Input_Torque"
+kind = "command"
+description = "トルク指令 [Nm]"
+params = ["input_torque"]
+period_ms = 50
+
+[[action]]
+name = "リミット設定"
+message = "Set_Limits"
+kind = "command"
+params = ["velocity_limit", "current_limit"]
+
+[[action]]
+name = "エラークリア"
+message = "Clear_Errors"
+kind = "command"
+params = []
+
+[[action]]
+name = "Estop"
+message = "Estop"
+kind = "command"
+params = []
+
+[[action]]
+name = "Reboot"
+message = "Reboot"
+kind = "command"
+params = []
 

@@ -7,6 +7,7 @@
 name = "vesc"
 description = "VESC native CAN (ext ID: cmd<<8 | controller id, big-endian)"
 extended = true
+address = "id"
 
 [protocol.id_fields]
 id = "7:0"
@@ -153,6 +154,7 @@ scale = 0.00001
 
 [[message]]
 name = "STATUS_1"
+status = true
 description = "回転数・電流・デューティ"
 when = { cmd = 9 }
 
@@ -183,6 +185,7 @@ scale = 0.001
 
 [[message]]
 name = "STATUS_2"
+status = true
 description = "積算電流量"
 when = { cmd = 14 }
 
@@ -206,6 +209,7 @@ unit = "Ah"
 
 [[message]]
 name = "STATUS_3"
+status = true
 description = "積算電力量"
 when = { cmd = 15 }
 
@@ -229,6 +233,7 @@ unit = "Wh"
 
 [[message]]
 name = "STATUS_4"
+status = true
 description = "温度・入力電流・PID位置"
 when = { cmd = 16 }
 
@@ -270,6 +275,7 @@ unit = "deg"
 
 [[message]]
 name = "STATUS_5"
+status = true
 description = "タコメータ・入力電圧"
 when = { cmd = 27 }
 
@@ -291,6 +297,7 @@ unit = "V"
 
 [[message]]
 name = "STATUS_6"
+status = true
 description = "ADC・PPM"
 when = { cmd = 58 }
 
@@ -343,6 +350,8 @@ order = "be"
 
 [[message]]
 name = "PONG"
+device = "responder"
+status = true
 description = "PONG: data[0] = 応答者のID, data[1] = HW_TYPE"
 when = { cmd = 18 }
 
@@ -395,4 +404,79 @@ when = { cmd = 57 }
 [[message]]
 name = "UPDATE_BAUD"
 when = { cmd = 63 }
+
+# ---------------------------------------------------------------- Devices タブのアクション
+# kind: ping = 疎通確認 / poll = 状態取得 (周期実行可) / command = 指令値。set は固定値、params は実行時に入力する項目。
+
+[[action]]
+name = "Ping"
+message = "PING"
+kind = "ping"
+description = "PING 送信 (reply_to=253 を返信先に指定)。PONG が返れば疎通OK"
+set = { reply_to = 253 }
+params = []
+
+[[action]]
+name = "停止 (電流0)"
+message = "SET_CURRENT"
+kind = "command"
+description = "電流 0 A を指令"
+set = { current = 0 }
+params = []
+dlc = 4
+
+[[action]]
+name = "指令: デューティ"
+message = "SET_DUTY"
+kind = "command"
+params = ["duty"]
+period_ms = 50
+
+[[action]]
+name = "指令: 電流"
+message = "SET_CURRENT"
+kind = "command"
+description = "電流指令 [A] (4バイト形式)"
+params = ["current"]
+dlc = 4
+period_ms = 50
+
+[[action]]
+name = "指令: ブレーキ電流"
+message = "SET_CURRENT_BRAKE"
+kind = "command"
+params = ["current"]
+period_ms = 50
+
+[[action]]
+name = "指令: 回転数"
+message = "SET_RPM"
+kind = "command"
+description = "ERPM 指令"
+params = ["erpm"]
+period_ms = 50
+
+[[action]]
+name = "指令: 位置"
+message = "SET_POS"
+kind = "command"
+description = "位置指令 [deg]"
+params = ["pos"]
+period_ms = 50
+
+[[action]]
+name = "指令: 相対電流"
+message = "SET_CURRENT_REL"
+kind = "command"
+description = "-1..1 (4バイト形式)"
+params = ["current_rel"]
+dlc = 4
+period_ms = 50
+
+[[action]]
+name = "指令: ハンドブレーキ電流"
+message = "SET_CURRENT_HANDBRAKE"
+kind = "command"
+params = ["current"]
+period_ms = 50
 

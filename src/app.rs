@@ -12,15 +12,17 @@ pub const TRACE_CAP: usize = 100_000;
 pub enum Tab {
     Trace,
     Messages,
+    Devices,
     Transmit,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Trace, Tab::Messages, Tab::Transmit];
+    pub const ALL: [Tab; 4] = [Tab::Trace, Tab::Messages, Tab::Devices, Tab::Transmit];
     pub fn title(self) -> &'static str {
         match self {
             Tab::Trace => "Trace",
             Tab::Messages => "Messages",
+            Tab::Devices => "Devices",
             Tab::Transmit => "Transmit",
         }
     }
@@ -30,6 +32,9 @@ impl Tab {
 pub enum InputKind {
     Filter,
     TxAdd,
+    TxEdit,
+    DevAdd,
+    DevProto,
     SavePreset,
     Bitrate,
     Protocol,
@@ -50,7 +55,56 @@ pub struct MsgStat {
     pub period_ms: Option<f64>,
 }
 
+/// デバイスが送ってきた (または宛てた) メッセージの最新値
+pub struct DevMsg {
+    pub name: String,
+    pub ts: f64,
+    pub count: u64,
+    pub fields: Vec<(String, String)>,
+    /// true: デバイスからの状態報告 / false: ホストからの指令 (自分の送信を含む)
+    pub status: bool,
+}
+
+pub struct Device {
+    /// このデバイスをデコードするプロトコル (protos の添字)
+    pub proto: usize,
+    pub addr: i64,
+    /// 状態報告を最後に受けた時刻 (手動追加で未受信なら None)
+    pub last_seen: Option<f64>,
+    pub rx: u64,
+    pub msgs: Vec<DevMsg>,
+    pub ping_sent: Option<f64>,
+    pub ping_rtt_ms: Option<f64>,
+}
+
+/// 定義から送信フレームを組み立てるフォーム
+pub enum BuildStage {
+    Pick,
+    Form,
+}
+
+pub struct Builder {
+    pub stage: BuildStage,
+    pub proto: usize,
+    pub pick: usize,
+    pub msg: usize,
+    pub specs: Vec<crate::proto::FieldSpec>,
+    pub vals: Vec<String>,
+    /// 一度でも編集した項目か (未編集なら最初の入力で既定値を置き換える)
+    pub touched: Vec<bool>,
+    /// フォーム内の選択行。specs.len() が「周期[ms]」行
+    pub sel: usize,
+    pub period: String,
+    /// Some(i): 既存の送信ジョブ i を編集中 (確定で置き換え)
+    pub edit: Option<usize>,
+    /// Some((アクション番号, デバイスアドレス)): Devices タブのアクションの入力中
+    pub action: Option<(usize, i64)>,
+    pub title: Option<String>,
+}
+
 pub struct TxJob {
+    /// Devices タブのアクション由来のジョブ識別子 ("アドレス:アクション名")
+    pub tag: Option<String>,
     pub text: String,
     pub frame: Frame,
     pub period_ms: Option<u64>,
@@ -111,6 +165,13 @@ pub struct App {
     pub preset_name: Option<String>,
     /// 現在のビットレート (不明なら None)
     pub bitrate: Option<u32>,
+    pub builder: Option<Builder>,
+    /// キー: (プロトコル, アドレス)。デバイスごとに別のプロトコルを持てる
+    pub devices: BTreeMap<(usize, i64), Device>,
+    pub dev_sel: usize,
+    pub act_sel: usize,
+    /// Devices タブで操作対象がアクション一覧か (false: デバイス一覧)
+    pub dev_focus_actions: bool,
     pub protos: Vec<crate::proto::Proto>,
     /// 有効なプロトコル定義 (protos の添字)
     pub active: Option<usize>,
@@ -148,6 +209,11 @@ impl App {
             conn: Default::default(),
             preset_name: None,
             bitrate: None,
+            builder: None,
+            devices: BTreeMap::new(),
+            dev_sel: 0,
+            act_sel: 0,
+            dev_focus_actions: false,
             protos: Vec::new(),
             active: None,
             bus,
@@ -201,6 +267,7 @@ impl App {
     fn ingest(&mut self, f: Frame) {
         self.total += 1;
         self.fps_count += 1;
+        self.track_device(&f);
 
         let key = (f.id, f.ext);
         let st = self.msgs.entry(key).or_insert_with(|| MsgStat {
@@ -275,6 +342,15 @@ impl App {
         self.active_proto()?.decode(f)
     }
 
+    /// 名前 ("odrive" / "robstride:rs03") からプロトコルの添字を引く。モデル省略時はその名前の先頭。
+    pub fn find_proto(&self, name: &str) -> Option<usize> {
+        let name = name.trim();
+        self.protos
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(name))
+            .or_else(|| self.protos.iter().position(|p| p.name.split(':').next().is_some_and(|b| b.eq_ignore_ascii_case(name))))
+    }
+
     /// 名前 ("odrive" / "robstride:rs03") からプロトコルを選ぶ。空ならOFF。
     /// モデルを省略した場合は、その名前の先頭(=default_model)を使う。
     pub fn set_protocol(&mut self, name: &str) {
@@ -285,13 +361,9 @@ impl App {
             self.status = "デコード OFF".into();
             return;
         }
-        let found = self
-            .protos
-            .iter()
-            .position(|p| p.name.eq_ignore_ascii_case(name))
-            .or_else(|| self.protos.iter().position(|p| p.name.split(':').next().is_some_and(|b| b.eq_ignore_ascii_case(name))));
-        match found {
+        match self.find_proto(name) {
             Some(i) => {
+                self.act_sel = 0;
                 self.active = Some(i);
                 let n = self.protos[i].name.clone();
                 self.conn.protocol = Some(n.clone());
@@ -303,6 +375,403 @@ impl App {
             }
         }
     }
+
+    pub fn open_builder(&mut self) {
+        let Some(pi) = self.active else {
+            self.status = "先に d でプロトコルを選んでください (例: odrive, vesc)".into();
+            return;
+        };
+        if self.protos[pi].message_list().is_empty() {
+            self.status = "この定義にはメッセージがありません".into();
+            return;
+        }
+        self.tab = Tab::Transmit;
+        self.builder = Some(Builder {
+            stage: BuildStage::Pick,
+            proto: pi,
+            pick: 0,
+            msg: 0,
+            specs: vec![],
+            vals: vec![],
+            touched: vec![],
+            sel: 0,
+            period: String::new(),
+            edit: None,
+            action: None,
+            title: None,
+        });
+    }
+
+    pub fn builder_select(&mut self) {
+        let Some(b) = &mut self.builder else { return };
+        b.msg = b.pick;
+        b.specs = self.protos[b.proto].form(b.msg);
+        b.vals = b.specs.iter().map(|s| s.default.clone()).collect();
+        b.touched = vec![false; b.specs.len()];
+        b.sel = 0;
+        b.period.clear();
+        b.stage = BuildStage::Form;
+    }
+
+    /// 現在のフォーム内容から作れるフレーム (または理由)
+    pub fn builder_preview(&self) -> Option<Result<Frame>> {
+        let b = self.builder.as_ref()?;
+        if !matches!(b.stage, BuildStage::Form) {
+            return None;
+        }
+        Some(match b.action {
+            Some((ai, addr)) => self.protos[b.proto].encode_action(ai, addr, &Self::user_map(b)),
+            None => self.protos[b.proto].encode(b.msg, &b.vals),
+        })
+    }
+
+    fn user_map(b: &Builder) -> BTreeMap<String, String> {
+        b.specs.iter().zip(&b.vals).map(|(s, v)| (s.name.clone(), v.clone())).collect()
+    }
+
+    // ---------------------------------------------------------------- Devices
+
+    /// 登録済みデバイスが使う全プロトコルと、選択中のプロトコル (自動検出用) でデコードを試す
+    fn track_device(&mut self, f: &Frame) {
+        if self.devices.is_empty() && self.active.is_none() {
+            return;
+        }
+        let mut pis: Vec<usize> = self.devices.keys().map(|k| k.0).collect();
+        pis.extend(self.active);
+        pis.sort_unstable();
+        pis.dedup();
+        for pi in pis {
+            self.track_with(pi, f);
+        }
+    }
+
+    fn track_with(&mut self, pi: usize, f: &Frame) {
+        let Some(d) = self.protos[pi].decode(f) else { return };
+        let Some(addr) = d.addr else { return };
+        let status = d.status && !f.tx;
+        let key = (pi, addr);
+        if !self.devices.contains_key(&key) {
+            // 未登録デバイスは、選択中のプロトコルの状態報告でだけ自動検出する
+            if !status || self.active != Some(pi) {
+                return;
+            }
+            self.devices.insert(key, Device::new(pi, addr));
+        }
+        let dev = self.devices.get_mut(&key).unwrap();
+        if status {
+            dev.last_seen = Some(f.ts);
+            dev.rx += 1;
+            if let Some(t) = dev.ping_sent.take() {
+                dev.ping_rtt_ms = Some(((f.ts - t) * 1000.0).max(0.0));
+            }
+        }
+        let mut fields = d.ids.clone();
+        fields.extend(d.fields);
+        match dev.msgs.iter_mut().find(|m| m.name == d.name && m.status == status) {
+            Some(m) => {
+                m.ts = f.ts;
+                m.count += 1;
+                m.fields = fields;
+            }
+            None => dev.msgs.push(DevMsg { name: d.name, ts: f.ts, count: 1, fields, status }),
+        }
+    }
+
+    /// 追加: "5" (選択中のプロトコル) / "odrive:1" / "robstride:rs03:127" (プロトコル名:アドレス)
+    pub fn add_device(&mut self, text: &str) {
+        let t = text.trim();
+        let (pname, addr_s) = match t.rsplit_once(':') {
+            Some((p, a)) => (Some(p), a),
+            None => (None, t),
+        };
+        let Some(pi) = (match pname {
+            Some(p) => self.find_proto(p),
+            None => self.active,
+        }) else {
+            self.status = match pname {
+                Some(p) => format!("不明なプロトコル {p:?}"),
+                None => "プロトコル名を付けてください (例: odrive:1)。または d で選択".into(),
+            };
+            return;
+        };
+        let addr_s = addr_s.trim();
+        let v = match addr_s.strip_prefix("0x") {
+            Some(h) => i64::from_str_radix(h, 16),
+            None => addr_s.parse(),
+        };
+        match v {
+            Ok(a) if a >= 0 => {
+                self.devices.entry((pi, a)).or_insert_with(|| Device::new(pi, a));
+                self.dev_sel = self.devices.keys().position(|k| *k == (pi, a)).unwrap_or(0);
+                self.status = format!("デバイス {}:{a} を追加しました。Ping で疎通を確認できます", self.protos[pi].name);
+            }
+            _ => self.status = "書式: アドレス / プロトコル名:アドレス (例: 5, odrive:1, robstride:rs03:0x7F)".into(),
+        }
+    }
+
+    /// 選択中デバイスのプロトコルを変更する (アドレスと周期ジョブはそのまま)
+    pub fn set_device_protocol(&mut self, name: &str) {
+        let Some(key) = self.sel_dev() else { return };
+        let Some(pi) = self.find_proto(name) else {
+            self.status = format!("不明なプロトコル {:?}。利用可能: {}", name.trim(), self.protos.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
+            return;
+        };
+        if pi == key.0 {
+            return;
+        }
+        if self.devices.contains_key(&(pi, key.1)) {
+            self.status = format!("{}:{} は既にあります", self.protos[pi].name, key.1);
+            return;
+        }
+        // 旧プロトコルのアクションの周期ジョブは意味が変わるので止める
+        let old = format!("{}:{}:", self.protos[key.0].name, key.1);
+        for j in self.tx_jobs.iter_mut().filter(|j| j.tag.as_deref().is_some_and(|t| t.starts_with(&old))) {
+            j.active = false;
+        }
+        self.devices.remove(&key);
+        self.devices.insert((pi, key.1), Device::new(pi, key.1));
+        self.dev_sel = self.devices.keys().position(|k| *k == (pi, key.1)).unwrap_or(0);
+        self.act_sel = 0;
+        self.status = format!("デバイス {} のプロトコルを {} にしました", key.1, self.protos[pi].name);
+    }
+
+    pub fn remove_device(&mut self) {
+        if let Some(k) = self.sel_dev() {
+            self.devices.remove(&k);
+            self.dev_sel = self.dev_sel.min(self.devices.len().saturating_sub(1));
+        }
+    }
+
+    pub fn sel_dev(&self) -> Option<(usize, i64)> {
+        self.devices.keys().nth(self.dev_sel).copied()
+    }
+
+    pub fn sel_device(&self) -> Option<&Device> {
+        self.sel_dev().and_then(|k| self.devices.get(&k))
+    }
+
+    fn action_tag(&self, pi: usize, addr: i64, name: &str) -> String {
+        format!("{}:{addr}:{name}", self.protos[pi].name)
+    }
+
+    /// アクションに対応する周期ジョブ (あれば)
+    pub fn action_job(&self, key: (usize, i64), ai: usize) -> Option<&TxJob> {
+        let name = &self.protos.get(key.0)?.actions.get(ai)?.name;
+        let tag = self.action_tag(key.0, key.1, name);
+        self.tx_jobs.iter().find(|j| j.tag.as_deref() == Some(tag.as_str()))
+    }
+
+    /// アクション一覧で Enter: 入力項目があればフォーム、無ければ即送信
+    pub fn action_start(&mut self) {
+        let Some((pi, addr)) = self.sel_dev() else {
+            self.status = "デバイスを選択してください (n で手動追加)".into();
+            return;
+        };
+        let ai = self.act_sel;
+        let Some(act) = self.protos[pi].actions.get(ai) else { return };
+        let title = format!("{} → {}", act.name, addr);
+        let specs = self.protos[pi].action_form(ai);
+        if specs.is_empty() {
+            self.exec_action(pi, ai, addr, BTreeMap::new(), None);
+            return;
+        }
+        let mut vals: Vec<String> = specs.iter().map(|s| s.default.clone()).collect();
+        let mut period = String::new();
+        // 実行中/設定済みのジョブがあれば、その値を初期値にする (指令値の調整用)
+        if let Some(job) = self.action_job((pi, addr), ai) {
+            period = job.period_ms.map(|p| p.to_string()).unwrap_or_default();
+            if let Some((mi, old)) = self.protos[pi].decode_form(&job.frame) {
+                let names: Vec<String> = self.protos[pi].form(mi).into_iter().map(|f| f.name).collect();
+                for (i, s) in specs.iter().enumerate() {
+                    if let Some(j) = names.iter().position(|n| n == &s.name) {
+                        vals[i] = old[j].clone();
+                    }
+                }
+            }
+        }
+        self.builder = Some(Builder {
+            stage: BuildStage::Form,
+            proto: pi,
+            pick: 0,
+            msg: 0,
+            vals,
+            touched: vec![false; specs.len()],
+            specs,
+            sel: 0,
+            period,
+            edit: None,
+            action: Some((ai, addr)),
+            title: Some(title),
+        });
+    }
+
+    /// アクション一覧で Space: 周期実行の ON/OFF (入力項目が無い/poll のみ。既定値で実行)
+    pub fn action_toggle_periodic(&mut self) {
+        let Some((pi, addr)) = self.sel_dev() else { return };
+        let ai = self.act_sel;
+        let Some(act) = self.protos[pi].actions.get(ai) else { return };
+        let (name, kind, period) = (act.name.clone(), act.kind.clone(), act.period_ms);
+        if let Some(i) = self.tx_jobs.iter().position(|j| j.tag.as_deref() == Some(self.action_tag(pi, addr, &name).as_str())) {
+            let now = self.now();
+            let j = &mut self.tx_jobs[i];
+            j.active = !j.active && j.period_ms.is_some();
+            j.next_due = now;
+            self.status = format!("{name}: 周期実行 {}", if j.active { "ON" } else { "OFF" });
+            return;
+        }
+        let has_params = !self.protos[pi].action_form(ai).is_empty();
+        if kind == "command" && has_params {
+            self.status = "値を入力して周期を指定するため、Enter でフォームを開いてください".into();
+            return;
+        }
+        self.exec_action(pi, ai, addr, BTreeMap::new(), Some(period.unwrap_or(100)));
+    }
+
+    /// アクションを実行する。period があれば周期ジョブ (同じアクションは置き換え)、無ければ1回送信。
+    pub fn exec_action(&mut self, pi: usize, ai: usize, addr: i64, user: BTreeMap<String, String>, period: Option<u64>) {
+        let frame = match self.protos[pi].encode_action(ai, addr, &user) {
+            Ok(f) => f,
+            Err(e) => {
+                self.status = format!("アクションを実行できません: {e:#}");
+                return;
+            }
+        };
+        let (name, kind) = {
+            let a = &self.protos[pi].actions[ai];
+            (a.name.clone(), a.kind.clone())
+        };
+        if kind == "ping" {
+            let now = self.now();
+            let dev = self.devices.entry((pi, addr)).or_insert_with(|| Device::new(pi, addr));
+            dev.ping_sent = Some(now);
+            dev.ping_rtt_ms = None;
+        }
+        match period {
+            Some(p) => {
+                let mut text = Self::frame_text(&frame);
+                text += &format!("@{p}");
+                match Self::parse_tx(&text) {
+                    Ok(mut job) => {
+                        job.tag = Some(self.action_tag(pi, addr, &name));
+                        job.active = true;
+                        job.next_due = self.now();
+                        let tag = job.tag.clone();
+                        match self.tx_jobs.iter().position(|j| j.tag == tag) {
+                            Some(i) => {
+                                job.sent = self.tx_jobs[i].sent;
+                                self.tx_jobs[i] = job;
+                            }
+                            None => self.tx_jobs.push(job),
+                        }
+                        self.status = format!("{name}: {p} ms 周期で実行中 (Transmit タブで確認・停止できます)");
+                    }
+                    Err(e) => self.status = format!("エラー: {e}"),
+                }
+            }
+            None => {
+                let mut f = frame;
+                f.ts = self.now();
+                f.tx = true;
+                match self.bus.send(&f) {
+                    Ok(()) => {
+                        self.status = format!("{name}: 送信しました ({}#{})", f.id_str(), f.data_str().replace(' ', ""));
+                        self.ingest_tx(f);
+                    }
+                    Err(e) => self.status = format!("送信エラー: {e}"),
+                }
+            }
+        }
+    }
+
+    pub fn frame_text(f: &Frame) -> String {
+        if f.rtr {
+            format!("{}#R", f.id_str())
+        } else {
+            format!("{}#{}", f.id_str(), f.data.iter().map(|b| format!("{b:02X}")).collect::<String>())
+        }
+    }
+
+    pub fn builder_commit(&mut self) {
+        let Some(Ok(f)) = self.builder_preview() else {
+            if let Some(Err(e)) = self.builder_preview() {
+                self.status = format!("送信フレームを作れません: {e:#}");
+            }
+            return;
+        };
+        let period = self.builder.as_ref().map(|b| b.period.trim().to_string()).unwrap_or_default();
+        if !period.is_empty() && period.parse::<u64>().map_or(true, |p| p == 0) {
+            self.status = "周期[ms]は正の整数で入力してください".into();
+            return;
+        }
+        if let Some(b) = &self.builder
+            && let Some((ai, addr)) = b.action
+        {
+            let user = Self::user_map(b);
+            let period = period.parse::<u64>().ok();
+            let pi = b.proto;
+            self.builder = None;
+            self.exec_action(pi, ai, addr, user, period);
+            return;
+        }
+        let mut text = Self::frame_text(&f);
+        if !period.is_empty() {
+            text += &format!("@{period}");
+        }
+        let edit = self.builder.as_ref().and_then(|b| b.edit);
+        self.builder = None;
+        match edit {
+            Some(i) => self.replace_tx(i, &text),
+            None => self.add_tx(&text),
+        }
+    }
+
+    /// 選択中の送信ジョブを編集する。定義に合うフレームはフォームで、合わなければ文字列で。
+    pub fn edit_job(&mut self) {
+        let Some(job) = self.tx_jobs.get(self.tx_sel) else {
+            self.status = "編集できる送信ジョブがありません".into();
+            return;
+        };
+        let (text, frame, period) = (job.text.clone(), job.frame.clone(), job.period_ms);
+        if let Some(pi) = self.active
+            && let Some((mi, vals)) = self.protos[pi].decode_form(&frame)
+        {
+            let specs = self.protos[pi].form(mi);
+            self.builder = Some(Builder {
+                stage: BuildStage::Form,
+                proto: pi,
+                pick: mi,
+                msg: mi,
+                touched: vec![false; specs.len()],
+                specs,
+                vals,
+                sel: 0,
+                period: period.map(|p| p.to_string()).unwrap_or_default(),
+                edit: Some(self.tx_sel),
+                action: None,
+                title: None,
+            });
+            return;
+        }
+        self.mode = Mode::Input(InputKind::TxEdit, text);
+    }
+
+    /// 送信ジョブ i を text の内容で置き換える (有効/無効と送信回数は引き継ぐ)
+    pub fn replace_tx(&mut self, i: usize, text: &str) {
+        match Self::parse_tx(text) {
+            Ok(mut job) => {
+                if let Some(old) = self.tx_jobs.get(i) {
+                    job.active = old.active && job.period_ms.is_some();
+                    job.sent = old.sent;
+                    job.next_due = old.next_due;
+                    self.tx_jobs[i] = job;
+                    self.tx_sel = i;
+                    self.status = "送信ジョブを更新しました".into();
+                }
+            }
+            Err(e) => self.status = format!("エラー: {e}"),
+        }
+    }
+
 
     pub fn set_bitrate(&mut self, text: &str) {
         let res = crate::can::parse_bitrate(text).and_then(|bps| self.bus.set_bitrate(&self.iface, bps).map(|_| bps));
@@ -320,6 +789,7 @@ impl App {
         let mut p = self.conn.clone();
         p.filter = (!self.filter.raw.is_empty()).then(|| self.filter.raw.clone());
         p.tx = self.tx_jobs.iter().map(|j| j.text.clone()).collect();
+        p.devices = self.devices.values().map(|d| format!("{}:{}", self.protos[d.proto].name, d.addr)).collect();
         self.status = match crate::preset::save(name, &p) {
             Ok(path) => {
                 self.preset_name = Some(name.to_string());
@@ -363,7 +833,7 @@ impl App {
                 .map_err(|_| anyhow::anyhow!("DATAが16進ではありません"))?;
             frame = Frame::new(id, ext, data);
         }
-        Ok(TxJob { text: text.to_string(), frame, period_ms: period, active: false, next_due: 0.0, sent: 0 })
+        Ok(TxJob { tag: None, text: text.to_string(), frame, period_ms: period, active: false, next_due: 0.0, sent: 0 })
     }
 
     pub fn add_tx(&mut self, text: &str) {
@@ -430,5 +900,11 @@ impl App {
             self.tx_jobs.remove(self.tx_sel);
             self.tx_sel = self.tx_sel.min(self.tx_jobs.len().saturating_sub(1));
         }
+    }
+}
+
+impl Device {
+    pub fn new(proto: usize, addr: i64) -> Self {
+        Device { proto, addr, last_seen: None, rx: 0, msgs: Vec::new(), ping_sent: None, ping_rtt_ms: None }
     }
 }

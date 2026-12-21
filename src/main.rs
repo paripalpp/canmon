@@ -5,7 +5,7 @@ mod proto;
 mod ui;
 
 use anyhow::Result;
-use app::{App, Filter, InputKind, Mode, Tab};
+use app::{App, BuildStage, Filter, InputKind, Mode, Tab};
 use clap::Parser;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::{Duration, Instant};
@@ -118,6 +118,9 @@ fn main() -> Result<()> {
             Err(e) => app.status = format!("プリセットのフィルタが不正: {e}"),
         }
     }
+    for d in &pre.devices {
+        app.add_device(d);
+    }
     for t in &pre.tx {
         app.add_tx(t);
     }
@@ -153,6 +156,11 @@ fn on_key(app: &mut App, k: KeyEvent) {
         return;
     }
 
+    if app.builder.is_some() {
+        on_builder_key(app, k);
+        return;
+    }
+
     if let Mode::Input(kind, buf) = &mut app.mode {
         match k.code {
             KeyCode::Esc => app.mode = Mode::Normal,
@@ -173,6 +181,9 @@ fn on_key(app: &mut App, k: KeyEvent) {
                         Err(e) => app.status = format!("フィルタ書式エラー: {e}"),
                     },
                     InputKind::TxAdd => app.add_tx(&text),
+                    InputKind::DevAdd => app.add_device(&text),
+                    InputKind::DevProto => app.set_device_protocol(&text),
+                    InputKind::TxEdit => app.replace_tx(app.tx_sel, &text),
                     InputKind::Protocol => app.set_protocol(&text),
                     InputKind::Bitrate => app.set_bitrate(&text),
                     InputKind::SavePreset => app.save_preset(text.trim()),
@@ -186,20 +197,23 @@ fn on_key(app: &mut App, k: KeyEvent) {
     let page = 20;
     match k.code {
         KeyCode::Char('q') => app.quit = true,
-        KeyCode::Tab => app.tab = Tab::ALL[(Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0) + 1) % 3],
+        KeyCode::Tab | KeyCode::Right => switch_tab(app, 1),
+        KeyCode::BackTab | KeyCode::Left => switch_tab(app, -1),
         KeyCode::Char('1') => app.tab = Tab::Trace,
         KeyCode::Char('2') => app.tab = Tab::Messages,
-        KeyCode::Char('3') => app.tab = Tab::Transmit,
+        KeyCode::Char('3') => app.tab = Tab::Devices,
+        KeyCode::Char('4') => app.tab = Tab::Transmit,
         KeyCode::Char('p') => {
             app.paused = !app.paused;
             app.status = if app.paused { "停止中 (受信は破棄されます)".into() } else { "再開".into() };
         }
         KeyCode::Char('c') => app.clear(),
         KeyCode::Char('s') => app.save_log(),
-        KeyCode::Char('d') if app.tab != Tab::Transmit => {
+        KeyCode::Char('P') | KeyCode::Char('d') if k.code == KeyCode::Char('P') || app.tab != Tab::Transmit => {
             let init = app.active_proto().map(|p| p.name.clone()).unwrap_or_default();
             app.mode = Mode::Input(InputKind::Protocol, init);
         }
+        KeyCode::Char('m') => app.open_builder(),
         KeyCode::Char('b') => {
             let init = app.bitrate.map(|b| b.to_string()).unwrap_or_default();
             app.mode = Mode::Input(InputKind::Bitrate, init);
@@ -220,10 +234,85 @@ fn on_key(app: &mut App, k: KeyEvent) {
         KeyCode::Home => nav(app, i64::MIN / 2),
         KeyCode::End => nav(app, i64::MAX / 2),
         KeyCode::Enter if app.tab == Tab::Transmit => app.send_job(app.tx_sel),
+        KeyCode::Enter if app.tab == Tab::Devices => {
+            if app.dev_focus_actions {
+                app.action_start();
+            } else {
+                app.dev_focus_actions = true;
+            }
+        }
+        KeyCode::Char(' ') if app.tab == Tab::Devices => app.action_toggle_periodic(),
+        KeyCode::Char('f') if app.tab == Tab::Devices => app.dev_focus_actions = !app.dev_focus_actions,
+        KeyCode::Char('n') if app.tab == Tab::Devices => {
+            let init = app.active_proto().map(|p| format!("{}:", p.name)).unwrap_or_default();
+            app.mode = Mode::Input(InputKind::DevAdd, init);
+        }
+        KeyCode::Char('t') if app.tab == Tab::Devices => {
+            if let Some(d) = app.sel_device() {
+                let init = app.protos[d.proto].name.clone();
+                app.mode = Mode::Input(InputKind::DevProto, init);
+            }
+        }
+        KeyCode::Delete if app.tab == Tab::Devices => app.remove_device(),
         KeyCode::Char(' ') if app.tab == Tab::Transmit => app.toggle_cyclic(),
         KeyCode::Char('d') if app.tab == Tab::Transmit => app.delete_job(),
+        KeyCode::Char('e') if app.tab == Tab::Transmit => app.edit_job(),
         _ => {}
     }
+}
+
+fn on_builder_key(app: &mut App, k: KeyEvent) {
+    let nmsgs = app.builder.as_ref().map(|b| app.protos[b.proto].message_list().len()).unwrap_or(0);
+    let Some(b) = app.builder.as_mut() else { return };
+    match b.stage {
+        BuildStage::Pick => match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => app.builder = None,
+            KeyCode::Up | KeyCode::Char('k') => b.pick = b.pick.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => b.pick = (b.pick + 1).min(nmsgs.saturating_sub(1)),
+            KeyCode::PageUp => b.pick = b.pick.saturating_sub(10),
+            KeyCode::PageDown => b.pick = (b.pick + 10).min(nmsgs.saturating_sub(1)),
+            KeyCode::Home => b.pick = 0,
+            KeyCode::End => b.pick = nmsgs.saturating_sub(1),
+            KeyCode::Enter => app.builder_select(),
+            _ => {}
+        },
+        BuildStage::Form => {
+            let rows = b.specs.len() + 1; // 最後は周期
+            match k.code {
+                KeyCode::Esc if b.edit.is_some() || b.action.is_some() => app.builder = None,
+                KeyCode::Esc => b.stage = BuildStage::Pick,
+                KeyCode::Up | KeyCode::BackTab => b.sel = (b.sel + rows - 1) % rows,
+                KeyCode::Down | KeyCode::Tab => b.sel = (b.sel + 1) % rows,
+                KeyCode::Enter => app.builder_commit(),
+                KeyCode::Backspace => {
+                    if b.sel == b.specs.len() {
+                        b.period.pop();
+                    } else {
+                        b.vals[b.sel].pop();
+                        b.touched[b.sel] = true;
+                    }
+                }
+                KeyCode::Char(c) => {
+                    if b.sel == b.specs.len() {
+                        b.period.push(c);
+                    } else {
+                        if !b.touched[b.sel] {
+                            b.vals[b.sel].clear();
+                            b.touched[b.sel] = true;
+                        }
+                        b.vals[b.sel].push(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn switch_tab(app: &mut App, dir: i32) {
+    let n = Tab::ALL.len() as i32;
+    let i = Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0) as i32;
+    app.tab = Tab::ALL[((i + dir).rem_euclid(n)) as usize];
 }
 
 /// delta>0 は下 (新しい方) へ。
@@ -237,5 +326,13 @@ fn nav(app: &mut App, delta: i64) {
         }
         Tab::Messages => app.msg_sel = apply(app.msg_sel, app.msgs.len().saturating_sub(1)),
         Tab::Transmit => app.tx_sel = apply(app.tx_sel, app.tx_jobs.len().saturating_sub(1)),
+        Tab::Devices => {
+            if app.dev_focus_actions {
+                let n = app.sel_device().map(|d| app.protos[d.proto].actions.len()).unwrap_or(0);
+                app.act_sel = apply(app.act_sel, n.saturating_sub(1));
+            } else {
+                app.dev_sel = apply(app.dev_sel, app.devices.len().saturating_sub(1));
+            }
+        }
     }
 }
