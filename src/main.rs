@@ -112,11 +112,19 @@ fn main() -> Result<()> {
     let (rx, bus) = can::spawn(src, start)?;
     let mut app = App::new(name, bus, rx, start);
     app.bitrate = match (&canable, &interface) {
-        _ if robstride_usb.is_some() => None,
+        _ if robstride_usb.is_some() => bitrate,
         (Some(_), _) => Some(bitrate.unwrap_or(500_000)),
         (None, Some(i)) => can::socket_bitrate(i),
         _ => None,
     };
+    // AT形式アダプタは接続時に指定ビットレートを送る (指定が無ければアダプタの現在値のまま)
+    if robstride_usb.is_some()
+        && let Some(b) = bitrate
+        && let Err(e) = app.bus.set_bitrate(&app.iface, b)
+    {
+        app.bitrate = None;
+        app.status = format!("ビットレート設定失敗: {e}");
+    }
     app.conn = preset::Preset { interface, canable, robstride_usb, serial_baud, bitrate, ..Default::default() };
     app.preset_name = pname;
     app.protos = protos;

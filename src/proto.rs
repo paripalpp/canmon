@@ -1421,4 +1421,28 @@ when = { id = "1,0x20-0x2F" }
         let d = p.decode(&fr((5 << 5) | 1, false, &[0, 0, 0, 0, 8, 0, 1, 0])).unwrap();
         assert_eq!((d.addr, d.status), (Some(5), true));
     }
+
+    #[test]
+    fn robstride_model_info_from_real_logs() {
+        let p = builtin("robstride:rs03");
+        // 実機ログ (MotorStudio 接続時の返事): RS03 FW 0.3.1.50 / RS02 FW 0.2.3.20
+        let d = p.decode(&fr(0x020008FD, true, &[0x00, 0xC4, 0x56, 0x00, 0x03, 0x01, 0x32, 0x07])).unwrap();
+        assert_eq!((d.name.as_str(), d.addr, d.status), ("ModelInfo", Some(8), true));
+        let get = |d: &Decoded, k: &str| d.fields.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
+        assert_eq!(get(&d, "model"), "RS03(3)");
+        assert_eq!((get(&d, "ver0").as_str(), get(&d, "ver2").as_str(), get(&d, "ver3").as_str()), ("0", "1", "50"));
+        let d = p.decode(&fr(0x020008FD, true, &[0x00, 0xC4, 0x56, 0x00, 0x02, 0x03, 0x14, 0x07])).unwrap();
+        assert_eq!(get(&d, "model"), "RS02(2)");
+        // 普通のフィードバックは ModelInfo にならない
+        let d = p.decode(&fr(0x020008FD, true, &[0x7F, 0xFF, 0x7F, 0xFF, 0x7F, 0xFF, 0x01, 0x2C])).unwrap();
+        assert_eq!(d.name, "Feedback");
+        // 問い合わせ (MotorStudio と同じバイト列)
+        let ai = act_index(&p, "機種・FW問い合わせ");
+        let f = p.encode_action(ai, 8, &no_user()).unwrap();
+        assert_eq!((f.id, f.data.clone()), (0x0400FD08, vec![0, 0xC4, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(p.decode(&f).unwrap().name, "ModelQuery");
+        // 通常の停止はそのまま Stop
+        let d = p.decode(&fr(0x0400FD08, true, &[1, 0, 0, 0, 0, 0, 0, 0])).unwrap();
+        assert_eq!(d.name, "Stop");
+    }
 }

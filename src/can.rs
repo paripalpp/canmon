@@ -74,7 +74,13 @@ impl Bus {
     pub fn set_bitrate(&self, iface: &str, bps: u32) -> Result<()> {
         match self {
             Bus::Demo => anyhow::bail!("デモ信号ではビットレートを設定できません"),
-            Bus::At(_) => anyhow::bail!("このアダプタ (AT形式) はビットレートを設定する方法が不明なため、変更できません"),
+            Bus::At(port) => {
+                let cmd = at_bitrate_cmd(bps)?;
+                let mut p = port.lock().map_err(|_| anyhow!("シリアルポートのロックに失敗"))?;
+                p.write_all(&cmd)?;
+                p.flush()?;
+                Ok(())
+            }
             Bus::Slcan(port) => {
                 let code = slcan_speed_code(bps)?;
                 let mut p = port.lock().map_err(|_| anyhow!("シリアルポートのロックに失敗"))?;
@@ -334,6 +340,27 @@ fn parse_slcan(line: &str, ts: f64) -> Option<Frame> {
 /// `41 54 | ID(4バイト, 大エンディアン) | DLC | データ | 0D 0A`
 /// ID部は STM32 の CAN_TIxR と同じ並び (拡張: id<<3 | 0x04、標準: id<<21、RTR: 0x02)。
 /// 出典: RobStride/CAN-USB-data-conversion の変換ツールのソース (拡張IDのみ。標準IDとRTRは慣例からの推定)。
+/// ビットレート設定コマンド: `41 54 3B <コード> 00 0D 0A`
+/// コード (使用者の報告): 01=1M 02=500k 03=250k 04=125k 05=5M 06=4M 07=3M 08=2M
+/// (5M〜2M は CAN FD のデータ速度と思われる。01,02 以外は実機で未確認)
+const AT_BITRATES: [(u32, u8); 8] = [
+    (1_000_000, 1),
+    (500_000, 2),
+    (250_000, 3),
+    (125_000, 4),
+    (5_000_000, 5),
+    (4_000_000, 6),
+    (3_000_000, 7),
+    (2_000_000, 8),
+];
+
+pub fn at_bitrate_cmd(bps: u32) -> Result<Vec<u8>> {
+    let Some((_, code)) = AT_BITRATES.iter().find(|(b, _)| *b == bps) else {
+        anyhow::bail!("このアダプタで使えるビットレート: 1000000 / 500000 / 250000 / 125000 / 5000000 / 4000000 / 3000000 / 2000000");
+    };
+    Ok(vec![0x41, 0x54, 0x3B, *code, 0x00, 0x0D, 0x0A])
+}
+
 pub fn encode_at(f: &Frame) -> Result<Vec<u8>> {
     if f.data.len() > 8 {
         anyhow::bail!("データが8バイトを超えています");
@@ -549,6 +576,16 @@ mod at_tests {
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].id, got[0].ext, got[0].rtr, got[0].data.clone(), got[0].ts), (0x1200FD01, true, false, vec![1, 2, 3], 1.5));
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn at_bitrate_commands() {
+        assert_eq!(at_bitrate_cmd(1_000_000).unwrap(), [0x41, 0x54, 0x3B, 0x01, 0x00, 0x0D, 0x0A]);
+        assert_eq!(at_bitrate_cmd(500_000).unwrap(), [0x41, 0x54, 0x3B, 0x02, 0x00, 0x0D, 0x0A]);
+        assert_eq!(at_bitrate_cmd(250_000).unwrap()[3], 3);
+        assert_eq!(at_bitrate_cmd(125_000).unwrap()[3], 4);
+        assert_eq!(at_bitrate_cmd(2_000_000).unwrap()[3], 8);
+        assert!(at_bitrate_cmd(800_000).is_err());
     }
 
     #[test]

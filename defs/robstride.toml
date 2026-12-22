@@ -143,6 +143,42 @@ order = "be"
 range = [0, "kd_max"]
 
 [[message]]
+name = "ModelInfo"
+device = "motor_id"
+status = true
+description = "機種/FW情報の応答 (MotorStudio の接続時問い合わせへの返事)。FWバージョンは 0.<機種>.x.y の形で、2番目の数字が機種番号"
+when = { type = 2 }
+match_data = "00 C4 56 ?? ?? ?? ?? 07"
+
+[[message.signal]]
+name = "motor_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "ver0"
+start = 24
+len = 8
+
+# RS02=2 / RS03=3 は実機のログで確認。RS00=0 は公式FW名 (rs00_0.0.3.22.bin) から。RS01,RS04-06 は番号順の推定
+[[message.signal]]
+name = "model"
+start = 32
+len = 8
+values = { "0" = "RS00", "1" = "RS01", "2" = "RS02", "3" = "RS03", "4" = "RS04", "5" = "RS05", "6" = "RS06" }
+
+[[message.signal]]
+name = "ver2"
+start = 40
+len = 8
+
+[[message.signal]]
+name = "ver3"
+start = 48
+len = 8
+
+[[message]]
 name = "Feedback"
 device = "motor_id"
 status = true
@@ -211,6 +247,30 @@ name = "host_id"
 from = "id"
 start = 8
 len = 8
+
+[[message]]
+name = "ModelQuery"
+description = "機種/FW問い合わせ (停止コマンドの byte1=0xC4)。MotorStudio が接続時に送る。応答は ModelInfo"
+when = { type = 4 }
+match_data = "?? C4"
+
+[[message.signal]]
+name = "host_id"
+from = "id"
+start = 8
+len = 8
+
+[[message.signal]]
+name = "clear_fault"
+start = 0
+len = 8
+type = "bool"
+
+[[message.signal]]
+name = "query_code"
+start = 8
+len = 8
+format = "hex"
 
 [[message]]
 name = "Stop"
@@ -478,6 +538,14 @@ message = "GetDeviceID"
 kind = "ping"
 description = "タイプ0。モータが UID で応答する"
 set = { host_id = 253 }
+params = []
+
+[[action]]
+name = "機種・FW問い合わせ"
+message = "ModelQuery"
+kind = "ping"
+description = "停止コマンド(byte1=0xC4)を送り、機種とFWバージョンを得る (ModelInfo)。動作中のモータは停止します"
+set = { host_id = 253, clear_fault = false, query_code = 0xC4 }
 params = []
 
 [[action]]
