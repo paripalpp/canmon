@@ -323,7 +323,7 @@ len = 8
 # 他の3種は type26。データ先頭6バイトが固定の 01 02 03 04 05 06、byte6 が種類。
 #   byte6=2: DiffGear_Calib (約6秒で再起動) / 0: Cog_Calib (約140秒、ActiveReport を送り続ける) /
 #   1: QCog_Calib (3〜5分、ActiveReport を送り続け、終了時に再起動)。
-#   対応は MotorStudio のボタン順 (Encoder→DiffGear→Cog→QCog) と挙動からの推定。
+#   4種とも実機で MotorStudio と同じ動きを確認済み。
 [[message]]
 name = "EncoderCalibResult"
 device = "motor_id"
@@ -676,10 +676,10 @@ confirm = "モータが回転します。無負荷にして固定してくださ
 name = "キャリブ: DiffGear_Calib"
 message = "CalibCommand"
 kind = "command"
-description = "DiffGear キャリブレーション (約6秒で再起動)。MotorStudio の挙動からの推定"
+description = "DiffGear キャリブレーション (約6秒で再起動)"
 set = { host_id = 253, key = 6618611909121, kind = 2 }
 params = []
-confirm = "MotorStudio と同じコマンドを送ります (対応は推定)。実行中・実行後にモータが再起動します"
+confirm = "MotorStudio と同じコマンドを送ります。実行中・実行後にモータが再起動します"
 
 [[action]]
 name = "キャリブ: Cog_Calib"
@@ -688,7 +688,7 @@ kind = "command"
 description = "コギングキャリブレーション (約140秒)。iq_test=1 で再起動、無負荷で行う (説明書 4.2.10)"
 set = { host_id = 253, key = 6618611909121, kind = 0 }
 params = []
-confirm = "モータが動きます。無負荷にして固定し、事前に iq_test=1 で再起動してください。約140秒かかります (対応は推定)"
+confirm = "モータが動きます。無負荷にして固定し、事前に iq_test=1 で再起動してください。約140秒かかります"
 
 [[action]]
 name = "キャリブ: QCog_Calib"
@@ -697,7 +697,7 @@ kind = "command"
 description = "QCog キャリブレーション (3〜5分、終了時に再起動)"
 set = { host_id = 253, key = 6618611909121, kind = 1 }
 params = []
-confirm = "モータが動きます。無負荷にして固定してください。3〜5分かかり、終了時にモータが再起動します (対応は推定)"
+confirm = "モータが動きます。無負荷にして固定してください。3〜5分かかり、終了時にモータが再起動します"
 
 [[action]]
 name = "自動レポート ON"

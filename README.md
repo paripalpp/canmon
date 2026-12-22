@@ -74,7 +74,7 @@ Devices タブのアクション「キャリブ: Encoder_Calib / DiffGear_Calib 
 | Cog_Calib | 約140秒 | 無負荷で。説明書 4.2.10 の手順 (`iq_test`=1 で再起動) が前提 |
 | QCog_Calib | 3〜5分 | 終了時に再起動 |
 
-DiffGear / Cog / QCog の対応 (type26 の種類コード 2 / 0 / 1) は、MotorStudio のボタンを押した順番と挙動からの推定で、1 つずつ単独で確かめたものではありません。
+4 つとも実機 (RS03 / RS02) で、MotorStudio と同じ動きをすることを確認済みです (type26 の種類コード: DiffGear=2 / Cog=0 / QCog=1)。
 
 ## FW Update タブ (RobStride OTA)
 
