@@ -627,13 +627,61 @@ impl Sig {
             return format!("0x{raw:0w$X}", w = self.len.div_ceil(4) as usize);
         }
         let phys = match &self.conv {
-            Conv::Range { min, max } => min + (raw as f64) / (mask(self.len) as f64) * (max - min),
+            Conv::Range { min, max } => self.range_phys(*min, *max, raw),
             Conv::Lin { scale, offset } => int as f64 * scale + offset,
         };
         if !self.values.is_empty() {
             return if exact { int.to_string() } else { format!("?({int})") };
         }
+        if exact && let Conv::Range { min, max } = &self.conv {
+            return self.shortest_range_text(*min, *max, raw, phys);
+        }
         if exact { fmt_exact(phys) } else { self.with_unit(fmt_num(phys)) }
+    }
+
+    /// 範囲型で 0 を含む場合の「0 に当たる生値」。対称な範囲なら 0x8000 (16bit) / 0x800 (12bit)。
+    fn zero_raw(&self, min: f64, max: f64) -> Option<u64> {
+        let m = mask(self.len);
+        (min < 0.0 && max > 0.0).then(|| ((-min) / (max - min) * m as f64).round() as u64)
+    }
+
+    /// 範囲型の 生値 → 物理値。0 を含む範囲では、0 の生値 (中央) をちょうど 0 にして、
+    /// そこから上下それぞれの端 (max / min) へ直線で割り当てる。
+    /// (メーカーの式 min + raw/mask*(max-min) とは、中央付近で最大 半LSB だけ違うが、端は一致する)
+    fn range_phys(&self, min: f64, max: f64, raw: u64) -> f64 {
+        let m = mask(self.len);
+        match self.zero_raw(min, max) {
+            Some(z) if raw >= z => (raw - z) as f64 / (m - z) as f64 * max,
+            Some(z) => (z - raw) as f64 / z as f64 * min,
+            None => min + (raw as f64) / (m as f64) * (max - min),
+        }
+    }
+
+    /// 範囲型の物理値 → 生値 (range_phys の逆)
+    fn range_raw(&self, min: f64, max: f64, x: f64) -> u64 {
+        let m = mask(self.len);
+        let raw = match self.zero_raw(min, max) {
+            Some(z) if x >= 0.0 => z as f64 + x / max * (m - z) as f64,
+            Some(z) => z as f64 - x / min * z as f64,
+            None => (x - min) / (max - min) * m as f64,
+        };
+        raw.round() as u64 & m
+    }
+
+    /// 同じ生値に戻る、いちばん短い小数表記 (編集フォームで 1.2345678901234e-4 のような表記にしない)
+    fn shortest_range_text(&self, min: f64, max: f64, raw: u64, phys: f64) -> String {
+        for d in 0..=12usize {
+            let s = format!("{phys:.d$}");
+            if let Ok(x) = s.parse::<f64>()
+                && x >= min
+                && x <= max
+                && self.range_raw(min, max, x) == raw
+            {
+                let t = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+                return if t == "-0" { "0".into() } else { t };
+            }
+        }
+        fmt_exact(phys)
     }
 
     fn lin(&self, v: f64) -> f64 {
@@ -778,7 +826,7 @@ impl Sig {
                 if !(*min..=*max).contains(&x) {
                     bail!("範囲外です ({}..{})", fmt_num(*min), fmt_num(*max));
                 }
-                Ok(((x - min) / (max - min) * m as f64).round() as u64 & m)
+                Ok(self.range_raw(*min, *max, x))
             }
             Conv::Lin { scale, offset } => {
                 let r = ((x - offset) / scale).round();
@@ -1048,7 +1096,7 @@ len = 16
         f.dlc = 2;
         let d = p.decode(&f).unwrap();
         assert_eq!(d.ids, vec![("node".to_string(), "127".to_string())]);
-        assert_eq!(d.fields[0].1, "0.0002 rad"); // 0x8000/0xFFFF*25-12.5
+        assert_eq!(d.fields[0].1, "0 rad"); // 0x8000/0xFFFF*25-12.5
         assert_eq!(d.fields[1].1, "43981"); // 0xABCD
         f.id = (3 << 24) | 0x7F;
         assert!(p.decode(&f).is_none());
@@ -1488,5 +1536,98 @@ when = { id = "1,0x20-0x2F" }
         assert_eq!(p.decode(&fr(0x0F3A2CFD, true, &[0x7f, 0xd9, 0x20, 0x3b, 0x99, 0xc0, 0xb6, 0x40])).unwrap().name, "CalibData");
         assert_eq!(p.decode(&fr(0x100008FD, true, &[0x7c, 0, 0x70, 0, 4, 0, 0, 0])).unwrap().name, "CalibProgress");
         assert_eq!(p.decode(&fr(0x0500FD08, true, &[0; 8])).unwrap().name, "EncoderCalib");
+    }
+
+    #[test]
+    fn zero_in_range_signals_shows_exactly_zero() {
+        // 中央がちょうど表せない範囲型 (RobStride の位置/速度/トルク、Damiao のMIT) で、0 を入力して戻した値
+        for name in ["robstride:rs03", "robstride:rs00", "damiao:dm4310"] {
+            let p = builtin(name);
+            let mi = p.message_list().iter().position(|(n, _)| n.contains("MotionControl") || n.contains("MIT")).unwrap();
+            let names: Vec<String> = p.form(mi).into_iter().map(|f| f.name).collect();
+            let vals: Vec<String> = p
+                .form(mi)
+                .into_iter()
+                .map(|f| match f.name.as_str() {
+                    "pos" | "vel" | "torque_ff" | "torque" | "p" | "v" | "t" | "kp" | "kd" | "position" | "velocity" => "0".to_string(),
+                    _ => f.default,
+                })
+                .collect();
+            let f = p.encode(mi, &vals).unwrap();
+            let (_, back) = p.decode_form(&f).unwrap();
+            for (n, v) in names.iter().zip(&back) {
+                if ["pos", "vel", "torque_ff", "torque", "p", "v", "t", "position", "velocity"].contains(&n.as_str()) {
+                    assert_eq!(v, "0", "{name}/{n}: {back:?}");
+                }
+            }
+            // 表示 (Trace の Decoded) にも科学表記や 0.0002 は出ない
+            let shown = p.decode(&f).unwrap().fields.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
+            assert!(!shown.contains('e') || shown.contains("Nm") || shown.contains("rad"), "{shown}");
+            // 再エンコードして同じフレーム
+            assert_eq!(p.encode(mi, &back).unwrap().data, f.data, "{name}");
+        }
+    }
+
+    #[test]
+    fn nonzero_range_values_use_short_round_trip_text() {
+        let p = builtin("robstride:rs03");
+        let mi = p.message_list().iter().position(|(n, _)| n.contains("MotionControl")).unwrap();
+        let names: Vec<String> = p.form(mi).into_iter().map(|f| f.name).collect();
+        let vals: Vec<String> = p.form(mi).into_iter().map(|f| if f.name == "pos" { "1.5".into() } else { f.default }).collect();
+        let f = p.encode(mi, &vals).unwrap();
+        let (_, back) = p.decode_form(&f).unwrap();
+        let pos = &back[names.iter().position(|n| n == "pos").unwrap()];
+        assert!(pos.len() <= 8, "{pos}"); // 1.4999… のような長い表記にならない
+        assert_eq!(p.encode(mi, &back).unwrap().data, f.data);
+    }
+
+    #[test]
+    fn range_center_raw_is_exactly_zero() {
+        let t = r#"
+[protocol]
+name = "t"
+extended = false
+[[message]]
+name = "M"
+when = {}
+[[message.signal]]
+name = "x"
+start = 0
+len = 16
+order = "be"
+range = [-12.5, 12.5]
+[[message.signal]]
+name = "y"
+start = 16
+len = 12
+order = "be"
+range = [-30.0, 30.0]
+"#;
+        let p = &parse(t).unwrap()[0];
+        let dec = |d: [u8; 8]| p.decode(&Frame::new(0x1, false, d.to_vec())).unwrap().fields;
+        // 16bit: 0x8000 がちょうど 0。両端は ±max、隣の値は 0 から離れる
+        let f = dec([0x80, 0x00, 0x80, 0, 0, 0, 0, 0]);
+        assert_eq!((f[0].1.as_str(), f[1].1.as_str()), ("0", "0")); // 12bit は 0x800
+        assert_eq!(dec([0xFF, 0xFF, 0xFF, 0xF0, 0, 0, 0, 0])[0].1, "12.5");
+        assert_eq!(dec([0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0])[0].1, "-12.5");
+        assert_ne!(dec([0x7F, 0xFF, 0, 0, 0, 0, 0, 0])[0].1, "0");
+        assert_ne!(dec([0x80, 0x01, 0, 0, 0, 0, 0, 0])[0].1, "0");
+        // 0 を入力すると 0x8000 / 0x800
+        let mi = 0;
+        let fr = p.encode(mi, &["0".to_string(), "0".to_string()]).unwrap();
+        assert_eq!(fr.data[..3], [0x80, 0x00, 0x80]); // 12bit(be) の 0x800 = 0x80 0x0_
+        // 端の値、往復
+        for (x, y) in [("12.5", "30"), ("-12.5", "-30"), ("1.5", "-7.25"), ("-0.001", "0.001")] {
+            let f = p.encode(mi, &[x.to_string(), y.to_string()]).unwrap();
+            let (_, back) = p.decode_form(&f).unwrap();
+            assert_eq!(p.encode(mi, &back).unwrap().data, f.data, "{x} {y} -> {back:?}");
+        }
+        // メーカーの式との差は中央付近でも半LSB (25/65535/2) 以下
+        let m = 65535.0;
+        for raw in [0x8000u64, 0x8001, 0x9000, 0x7FFF, 0x4000, 0xFFFF] {
+            let mine: f64 = dec([(raw >> 8) as u8, raw as u8, 0, 0, 0, 0, 0, 0])[0].1.parse().unwrap();
+            let theirs = -12.5 + raw as f64 / m * 25.0;
+            assert!((mine - theirs).abs() <= 25.0 / m * 0.51 + 1e-4, "{raw:#x}: {mine} vs {theirs}");
+        }
     }
 }
