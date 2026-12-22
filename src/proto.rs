@@ -111,6 +111,8 @@ struct RawAction {
     dlc: Option<usize>,
     /// 周期実行するときの既定周期
     period_ms: Option<u64>,
+    /// 指定すると、実行前にこの警告を表示して、もう一度 Enter で確定させる (モータが動くもの等)
+    confirm: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -210,6 +212,8 @@ pub struct Action {
     pub kind: String,
     pub description: String,
     pub period_ms: Option<u64>,
+    /// 実行前に確認が必要な操作の警告文
+    pub confirm: Option<String>,
     msg: usize,
     address: Option<String>,
     set: Vec<(String, String)>,
@@ -475,6 +479,7 @@ fn compile(file: &RawFile, model: Option<&str>) -> Result<Proto> {
             kind,
             description: a.description.clone(),
             period_ms: a.period_ms,
+            confirm: a.confirm.clone(),
             msg: mi,
             address,
             set: a.set.iter().map(|(k, v)| (k.clone(), v.text())).collect(),
@@ -1456,5 +1461,32 @@ when = { id = "1,0x20-0x2F" }
         assert_eq!(p.decode(&f).unwrap().name, "SetCanId");
         let f = p.encode_action(act_index(&p, "保存"), 9, &no_user()).unwrap();
         assert_eq!(f.id, (22 << 24) | (0xFD << 8) | 9);
+    }
+
+    #[test]
+    fn robstride_calibration_frames_match_motorstudio_log() {
+        let p = builtin("robstride:rs03");
+        // MotorStudio が実際に送ったフレーム (USB ログ)
+        let cases: [(&str, u32, [u8; 8]); 4] = [
+            ("Encoder_Calib", 0x0500FD08, [0; 8]),
+            ("DiffGear_Calib", 0x1A00FD08, [1, 2, 3, 4, 5, 6, 2, 0]),
+            ("Cog_Calib", 0x1A00FD08, [1, 2, 3, 4, 5, 6, 0, 0]),
+            ("QCog_Calib", 0x1A00FD08, [1, 2, 3, 4, 5, 6, 1, 0]),
+        ];
+        for (n, id, data) in cases {
+            let ai = act_index(&p, n);
+            assert!(p.actions[ai].confirm.is_some(), "{n}: 確認が必要なはず");
+            let f = p.encode_action(ai, 8, &no_user()).unwrap();
+            assert_eq!((f.id, f.data.clone(), f.ext), (id, data.to_vec(), true), "{n}");
+        }
+        let d = p.decode(&fr(0x1A00FD08, true, &[1, 2, 3, 4, 5, 6, 0, 0])).unwrap();
+        assert_eq!(d.name, "CalibCommand");
+        assert!(d.fields.iter().any(|(k, v)| k == "kind" && v.starts_with("Cog_Calib")), "{:?}", d.fields);
+        // モータからの応答 (ログの実データ)
+        let d = p.decode(&fr(0x050008FD, true, &[0xe8, 0x68, 0x8c, 0xbf, 0x05, 0, 0, 0])).unwrap();
+        assert_eq!((d.name.as_str(), d.addr, d.status), ("EncoderCalibResult", Some(8), true));
+        assert_eq!(p.decode(&fr(0x0F3A2CFD, true, &[0x7f, 0xd9, 0x20, 0x3b, 0x99, 0xc0, 0xb6, 0x40])).unwrap().name, "CalibData");
+        assert_eq!(p.decode(&fr(0x100008FD, true, &[0x7c, 0, 0x70, 0, 4, 0, 0, 0])).unwrap().name, "CalibProgress");
+        assert_eq!(p.decode(&fr(0x0500FD08, true, &[0; 8])).unwrap().name, "EncoderCalib");
     }
 }

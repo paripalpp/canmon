@@ -177,6 +177,8 @@ pub struct App {
     pub act_sel: usize,
     /// Devices タブで操作対象がアクション一覧か (false: デバイス一覧)
     pub dev_focus_actions: bool,
+    /// 確認待ちのアクション (プロトコル, アドレス, アクション番号)。もう一度 Enter で実行
+    pub act_confirm: Option<(usize, i64, usize)>,
     pub protos: Vec<crate::proto::Proto>,
     /// 有効なプロトコル定義 (protos の添字)
     pub active: Option<usize>,
@@ -225,6 +227,7 @@ impl App {
             dev_sel: 0,
             act_sel: 0,
             dev_focus_actions: false,
+            act_confirm: None,
             protos: Vec::new(),
             active: None,
             bus,
@@ -325,7 +328,7 @@ impl App {
         if self.fw_running() {
             return;
         }
-        let path = self.fw_path.trim().to_string();
+        let path = crate::fw::expand_tilde(self.fw_path.trim());
         if path.is_empty() {
             self.status = "ファームウェアのファイルを指定してください (f)".into();
             return;
@@ -729,6 +732,14 @@ impl App {
         };
         let ai = self.act_sel;
         let Some(act) = self.protos[pi].actions.get(ai) else { return };
+        if let Some(warn) = act.confirm.clone() {
+            if self.act_confirm != Some((pi, addr, ai)) {
+                self.status = format!("⚠ {}: {warn}  → 実行するならもう一度 Enter (他のキーで取消)", act.name);
+                self.act_confirm = Some((pi, addr, ai));
+                return;
+            }
+        }
+        self.act_confirm = None;
         let title = format!("{} → {}", act.name, addr);
         let specs = self.protos[pi].action_form(ai);
         if specs.is_empty() {
@@ -1145,5 +1156,24 @@ mod tests {
         b.track_device(&Frame::new(0x020009FD, true, vec![0x00, 0xC4, 0x56, 0x00, 0x03, 0x01, 0x32, 0x07]));
         assert_eq!(b.devices.len(), 1);
         assert_eq!(b.protos[b.devices.values().next().unwrap().proto].name, "robstride:rs03");
+    }
+
+    #[test]
+    fn dangerous_actions_need_a_second_enter() {
+        let mut a = app();
+        a.add_device("robstride:rs03:8");
+        let pi = a.devices.keys().next().unwrap().0;
+        a.act_sel = a.protos[pi].actions.iter().position(|x| x.name.contains("Encoder_Calib")).unwrap();
+        a.action_start();
+        assert_eq!(a.trace.len(), 0, "1回目は送らない");
+        assert!(a.status.contains("もう一度 Enter"), "{}", a.status);
+        a.action_start();
+        assert_eq!(a.trace.len(), 1, "2回目で送る");
+        assert_eq!(a.trace.back().unwrap().id, 0x0500FD08);
+        // 確認が不要なアクションは1回で送る
+        a.act_sel = a.protos[pi].actions.iter().position(|x| x.kind == "ping").unwrap();
+        let n = a.trace.len();
+        a.action_start();
+        assert_eq!(a.trace.len(), n + 1);
     }
 }

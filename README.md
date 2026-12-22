@@ -63,13 +63,26 @@ Devices タブのアクション「機種・FW問い合わせ」(停止コマン
 
 RobStride の ID 変更は、Devices タブのアクション「設定: CAN ID 変更」(`new_id` を入力) で行います。変更後は新しい ID で応答するので、Devices に新しいデバイスとして現れます (古いエントリは `Del` で削除)。電源を入れ直すと元に戻る場合は「保存: パラメータ」も実行してください。
 
+### RobStride のキャリブレーション
+
+Devices タブのアクション「キャリブ: Encoder_Calib / DiffGear_Calib / Cog_Calib / QCog_Calib」で、MotorStudio と同じ操作を送れます。公式マニュアルに記載のないコマンドで、MotorStudio の通信ログから再現したものです (Encoder_Calib は type5、他の3つは type26 + 種類コード)。**モータが動くので、`Enter` を押すと警告が出て、もう一度 `Enter` で実行します** (他のキーで取消)。
+
+| 操作 | 所要時間の目安 | 備考 |
+|---|---|---|
+| Encoder_Calib | 約35秒 | 終了後にモータが再起動。進行中は大量のデータ (type15/16) が流れる |
+| DiffGear_Calib | 約6秒 | 再起動する |
+| Cog_Calib | 約140秒 | 無負荷で。説明書 4.2.10 の手順 (`iq_test`=1 で再起動) が前提 |
+| QCog_Calib | 3〜5分 | 終了時に再起動 |
+
+DiffGear / Cog / QCog の対応 (type26 の種類コード 2 / 0 / 1) は、MotorStudio のボタンを押した順番と挙動からの推定で、1 つずつ単独で確かめたものではありません。
+
 ## FW Update タブ (RobStride OTA)
 
 CAN 経由で RobStride モータのファームウェアを書き換えます。手順は公式の OTA.py（RobStride/Product_Information の OTA フォルダ）に従っています（UID 取得 → START → INFO → 8バイトずつ転送 → END。各段で ACK 待ち、タイムアウトは 2 秒×3 回、再送要求にも対応）。
 
 | キー | 内容 |
 |---|---|
-| `f` | ファームウェア (.bin、最大 512KB) のパス |
+| `f` | ファームウェア (.bin、最大 512KB) のパス。入力中に `Tab` でパス補完 (`~` 使用可。候補が複数なら共通部分まで進めて一覧を表示) |
 | `i` / `H` | 更新するモータの ID / ホスト ID (既定 0xFD) |
 | `Enter` | 更新開始 (確認の表示が出るので、もう一度 `Enter`) |
 | `Esc` | 更新の中止 (中止するとモータは更新途中の状態になるので、再度更新が必要) |

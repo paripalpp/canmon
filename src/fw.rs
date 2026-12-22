@@ -61,6 +61,55 @@ impl Phase {
     }
 }
 
+/// 先頭の `~` を HOME に展開する
+pub fn expand_tilde(s: &str) -> String {
+    if (s == "~" || s.starts_with("~/"))
+        && let Some(h) = std::env::var_os("HOME")
+    {
+        return format!("{}{}", h.to_string_lossy(), &s[1..]);
+    }
+    s.to_string()
+}
+
+/// ファイルパスの Tab 補完。(補完後の文字列, 候補一覧) を返す。
+/// 候補が1つなら完成 (ディレクトリなら末尾に `/`)、複数なら共通の先頭部分まで進めて候補を返す。
+/// `.` で始まる名前は、入力がその `.` で始まっているときだけ候補にする。
+pub fn complete_path(input: &str) -> (String, Vec<String>) {
+    let (dir_part, prefix) = match input.rfind('/') {
+        Some(i) => (&input[..=i], &input[i + 1..]),
+        None => ("", input),
+    };
+    let real_dir = if dir_part.is_empty() { ".".to_string() } else { expand_tilde(dir_part) };
+    let Ok(rd) = std::fs::read_dir(&real_dir) else { return (input.to_string(), vec![]) };
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            if !n.starts_with(prefix) || (n.starts_with('.') && !prefix.starts_with('.')) {
+                return None;
+            }
+            // ディレクトリ (シンボリックリンク先を含む) には / を付ける
+            let is_dir = std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false);
+            Some(if is_dir { format!("{n}/") } else { n })
+        })
+        .collect();
+    names.sort();
+    match names.len() {
+        0 => (input.to_string(), vec![]),
+        1 => (format!("{dir_part}{}", names[0]), vec![]),
+        _ => {
+            // 共通の先頭部分
+            let first: Vec<char> = names[0].chars().collect();
+            let mut n = first.len();
+            for s in &names[1..] {
+                n = n.min(first.iter().zip(s.chars()).take_while(|(a, b)| **a == *b).count());
+            }
+            let common: String = first[..n].iter().collect();
+            (format!("{dir_part}{common}"), names)
+        }
+    }
+}
+
 fn mk_id(mode: u32, data: u32, dev: u8) -> u32 {
     ((mode & 0x1F) << 24) | ((data & 0xFFFF) << 8) | dev as u32
 }
@@ -499,5 +548,32 @@ mod tests {
             ota.on_frame(&ack(13, 0xF0, vec![0, 0]), 0.0);
         }
         assert_eq!(ota.phase, Phase::Failed);
+    }
+
+    #[test]
+    fn path_completion() {
+        let d = std::env::temp_dir().join(format!("canmon_pc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        for f in ["rs03_0.3.1.50.bin", "rs03_0.3.1.51.bin", "rs00_a.bin", ".hidden.bin"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        let p = d.to_string_lossy().to_string();
+        // 一意なら完成
+        assert_eq!(complete_path(&format!("{p}/rs00")).0, format!("{p}/rs00_a.bin"));
+        // ディレクトリには / が付く
+        assert_eq!(complete_path(&format!("{p}/su")).0, format!("{p}/sub/"));
+        // 複数なら共通部分まで進めて候補を返す
+        let (s, c) = complete_path(&format!("{p}/rs03"));
+        assert_eq!(s, format!("{p}/rs03_0.3.1.5"));
+        assert_eq!(c, vec!["rs03_0.3.1.50.bin", "rs03_0.3.1.51.bin"]);
+        // 隠しファイルは . を打つまで出ない
+        let (_, c) = complete_path(&format!("{p}/"));
+        assert!(c.iter().all(|n| !n.starts_with('.')));
+        assert_eq!(complete_path(&format!("{p}/.h")).0, format!("{p}/.hidden.bin"));
+        // 一致なし・存在しないディレクトリは変更なし
+        assert_eq!(complete_path(&format!("{p}/zzz")).0, format!("{p}/zzz"));
+        assert_eq!(complete_path("/no/such/dir/x").0, "/no/such/dir/x");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

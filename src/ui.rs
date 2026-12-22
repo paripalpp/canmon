@@ -308,7 +308,7 @@ fn draw_fw(t: &mut Term, app: &mut App, area: Rect) {
     let (dim, key) = (Style::new().fg(Color::DarkGray), Style::new().fg(Color::Cyan).bold());
     let [cfg, prog, log] = Layout::vertical([Constraint::Length(8), Constraint::Length(6), Constraint::Min(3)]).areas(area);
 
-    let file_info = match std::fs::metadata(app.fw_path.trim()) {
+    let file_info = match std::fs::metadata(crate::fw::expand_tilde(app.fw_path.trim())) {
         Ok(m) if m.is_file() => format!("{} バイト", m.len()),
         Ok(_) => "ファイルではありません".into(),
         Err(_) if app.fw_path.trim().is_empty() => "未指定".into(),
@@ -459,7 +459,13 @@ fn draw_foot(t: &mut Term, app: &App, area: Rect) {
                 ])),
                 l1,
             );
-            t.render_widget(Paragraph::new("Enter:確定  Esc:キャンセル").dark_gray(), l2);
+            let hint = if *kind == InputKind::FwFile {
+                let cands = if app.status.is_empty() { String::new() } else { format!("\n{}", app.status) };
+                format!("Enter:確定  Esc:キャンセル  Tab:パス補完 (~ 使用可){cands}")
+            } else {
+                "Enter:確定  Esc:キャンセル".to_string()
+            };
+            t.render_widget(Paragraph::new(hint).wrap(Wrap { trim: true }).dark_gray(), l2);
         }
         Mode::Normal => {
             t.render_widget(Paragraph::new(app.status.clone()).fg(Color::Yellow), l1);

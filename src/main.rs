@@ -185,6 +185,10 @@ fn on_key(app: &mut App, k: KeyEvent) {
         return;
     }
 
+    if k.code != KeyCode::Enter && app.act_confirm.take().is_some() {
+        app.status = "取り消しました".into();
+    }
+
     if app.builder.is_some() {
         on_builder_key(app, k);
         return;
@@ -197,6 +201,16 @@ fn on_key(app: &mut App, k: KeyEvent) {
                 buf.pop();
             }
             KeyCode::Char(c) => buf.push(c),
+            KeyCode::Tab if *kind == InputKind::FwFile => {
+                let (done, cands) = fw::complete_path(buf);
+                *buf = done;
+                app.status = if cands.is_empty() {
+                    String::new()
+                } else {
+                    let shown: Vec<&str> = cands.iter().take(12).map(|s| s.as_str()).collect();
+                    format!("{}{}", shown.join("  "), if cands.len() > 12 { format!("  … 他{}件", cands.len() - 12) } else { String::new() })
+                };
+            }
             KeyCode::Enter => {
                 let (kind, text) = (*kind, std::mem::take(buf));
                 app.mode = Mode::Normal;
@@ -213,6 +227,7 @@ fn on_key(app: &mut App, k: KeyEvent) {
                     InputKind::DevAdd => app.add_device(&text),
                     InputKind::DevProto => app.set_device_protocol(&text),
                     InputKind::FwFile => {
+                        app.status.clear();
                         app.fw_path = text.trim().to_string();
                         app.fw_confirm = false;
                     }
