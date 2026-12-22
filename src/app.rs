@@ -544,19 +544,35 @@ impl App {
         pis.sort_unstable();
         pis.dedup();
         for pi in pis {
-            self.track_with(pi, f);
+            if self.track_with(pi, f) {
+                break;
+            }
         }
     }
 
-    fn track_with(&mut self, pi: usize, f: &Frame) {
-        let Some(d) = self.protos[pi].decode(f) else { return };
-        let Some(addr) = d.addr else { return };
+    /// プロトコルのファミリー名 ("robstride:rs03" → "robstride")
+    fn family(&self, pi: usize) -> &str {
+        self.protos[pi].name.split(':').next().unwrap_or("")
+    }
+
+    /// 同じファミリー (機種違いを含む) で同じアドレスのデバイスが、`except` 以外にあるか。
+    /// 機種違いは同じバス上の同じアドレスに共存できない (同一の物理デバイス) ので、重複扱いにする。
+    fn family_dev(&self, pi: usize, addr: i64, except: Option<(usize, i64)>) -> Option<(usize, i64)> {
+        let fam = self.family(pi);
+        self.devices.keys().copied().find(|k| k.1 == addr && Some(*k) != except && self.family(k.0) == fam)
+    }
+
+    /// 戻り値: デバイスのプロトコルを切り替えた (このフレームの処理はここで終わり)
+    fn track_with(&mut self, pi: usize, f: &Frame) -> bool {
+        let Some(d) = self.protos[pi].decode(f) else { return false };
+        let Some(addr) = d.addr else { return false };
         let status = d.status && !f.tx;
         let key = (pi, addr);
         if !self.devices.contains_key(&key) {
             // 未登録デバイスは、選択中のプロトコルの状態報告でだけ自動検出する
-            if !status || self.active != Some(pi) {
-                return;
+            // (同じアドレスに別機種で登録済みなら、同じデバイスなので追加しない)
+            if !status || self.active != Some(pi) || self.family_dev(pi, addr, None).is_some() {
+                return false;
             }
             self.devices.insert(key, Device::new(pi, addr));
         }
@@ -569,15 +585,16 @@ impl App {
             }
         }
         let mut fields = d.ids.clone();
-        fields.extend(d.fields);
+        fields.extend(d.fields.iter().cloned());
         match dev.msgs.iter_mut().find(|m| m.name == d.name && m.status == status) {
             Some(m) => {
                 m.ts = f.ts;
                 m.count += 1;
                 m.fields = fields;
             }
-            None => dev.msgs.push(DevMsg { name: d.name, ts: f.ts, count: 1, fields, status }),
+            None => dev.msgs.push(DevMsg { name: d.name.clone(), ts: f.ts, count: 1, fields, status }),
         }
+        status && self.auto_model(pi, addr, &d)
     }
 
     /// 追加: "5" (選択中のプロトコル) / "odrive:1" / "robstride:rs03:127" (プロトコル名:アドレス)
@@ -604,6 +621,11 @@ impl App {
         };
         match v {
             Ok(a) if a >= 0 => {
+                if let Some(k) = self.family_dev(pi, a, Some((pi, a))) {
+                    self.dev_sel = self.devices.keys().position(|x| *x == k).unwrap_or(0);
+                    self.status = format!("アドレス {a} は既に {} で登録されています。変えるなら t でプロトコルを変更してください", self.protos[k.0].name);
+                    return;
+                }
                 self.devices.entry((pi, a)).or_insert_with(|| Device::new(pi, a));
                 self.dev_sel = self.devices.keys().position(|k| *k == (pi, a)).unwrap_or(0);
                 self.status = format!("デバイス {}:{a} を追加しました。Ping で疎通を確認できます", self.protos[pi].name);
@@ -622,20 +644,55 @@ impl App {
         if pi == key.0 {
             return;
         }
-        if self.devices.contains_key(&(pi, key.1)) {
+        if self.family_dev(pi, key.1, Some(key)).is_some() {
             self.status = format!("{}:{} は既にあります", self.protos[pi].name, key.1);
             return;
         }
-        // 旧プロトコルのアクションの周期ジョブは意味が変わるので止める
+        self.retarget_device(key, pi, true);
+        self.act_sel = 0;
+        self.status = format!("デバイス {} のプロトコルを {} にしました", key.1, self.protos[pi].name);
+    }
+
+    /// デバイスのプロトコルを付け替える。旧プロトコルのアクションの周期ジョブは意味が変わるので止める。
+    /// `reset` が false なら受信済みの状態を引き継ぐ。選択中のデバイスだったなら選択も追従する。
+    fn retarget_device(&mut self, key: (usize, i64), pi: usize, reset: bool) {
+        let was_sel = self.sel_dev() == Some(key);
         let old = format!("{}:{}:", self.protos[key.0].name, key.1);
         for j in self.tx_jobs.iter_mut().filter(|j| j.tag.as_deref().is_some_and(|t| t.starts_with(&old))) {
             j.active = false;
         }
-        self.devices.remove(&key);
-        self.devices.insert((pi, key.1), Device::new(pi, key.1));
-        self.dev_sel = self.devices.keys().position(|k| *k == (pi, key.1)).unwrap_or(0);
-        self.act_sel = 0;
-        self.status = format!("デバイス {} のプロトコルを {} にしました", key.1, self.protos[pi].name);
+        let mut dev = self.devices.remove(&key).unwrap_or_else(|| Device::new(pi, key.1));
+        dev.proto = pi;
+        if reset {
+            dev = Device::new(pi, key.1);
+        }
+        self.devices.insert((pi, key.1), dev);
+        if was_sel {
+            self.dev_sel = self.devices.keys().position(|k| *k == (pi, key.1)).unwrap_or(0);
+        }
+    }
+
+    /// ModelInfo (機種・FW応答) の機種名から、同じファミリーの機種別プロトコルへ切り替える。
+    /// 切り替えたら true。
+    fn auto_model(&mut self, pi: usize, addr: i64, d: &crate::proto::Decoded) -> bool {
+        if d.name != "ModelInfo" {
+            return false;
+        }
+        let Some((_, v)) = d.fields.iter().find(|(k, _)| k == "model") else { return false };
+        let model = v.split('(').next().unwrap_or("").trim().to_ascii_lowercase();
+        let want = format!("{}:{model}", self.family(pi));
+        let Some(np) = self.protos.iter().position(|p| p.name == want) else { return false };
+        let key = (pi, addr);
+        if np == pi || self.family_dev(np, addr, Some(key)).is_some() {
+            return false;
+        }
+        // 機種が変わると値の範囲 (トルク等) が変わるので、受信済みの値は捨てる。ModelInfo は残す
+        self.retarget_device(key, np, false);
+        if let Some(dev) = self.devices.get_mut(&(np, addr)) {
+            dev.msgs.retain(|m| m.name == "ModelInfo");
+        }
+        self.status = format!("デバイス {addr} を {want} に切り替えました (ModelInfo: {v})");
+        true
     }
 
     pub fn remove_device(&mut self) {
@@ -1009,5 +1066,84 @@ impl App {
 impl Device {
     pub fn new(proto: usize, addr: i64) -> Self {
         Device { proto, addr, last_seen: None, rx: 0, msgs: Vec::new(), ping_sent: None, ping_rtt_ms: None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    fn app() -> App {
+        let (_tx, rx) = channel();
+        let mut a = App::new("t".into(), Bus::Demo, rx, Instant::now());
+        a.protos = crate::proto::load_all(&[]).0;
+        a
+    }
+
+    fn feedback(motor: u8) -> Frame {
+        Frame::new((2 << 24) | ((motor as u32) << 8) | 0xFD, true, vec![0x7F, 0xFF, 0x7F, 0xFF, 0x7F, 0xFF, 0x01, 0x2C])
+    }
+
+    #[test]
+    fn model_variants_do_not_duplicate_a_device() {
+        let mut a = app();
+        a.set_protocol("robstride:rs03"); // 選択中は rs03
+        a.add_device("robstride:rs02:8"); // ID 8 は rs02 として登録
+        for _ in 0..3 {
+            a.track_device(&feedback(8));
+        }
+        assert_eq!(a.devices.len(), 1, "{:?}", a.devices.keys().collect::<Vec<_>>());
+        let d = a.devices.values().next().unwrap();
+        assert_eq!(a.protos[d.proto].name, "robstride:rs02");
+        assert_eq!(d.rx, 3);
+        // 別のIDは選択中のモデルで自動検出される
+        a.track_device(&feedback(9));
+        assert_eq!(a.devices.len(), 2);
+        // 同じIDを別機種で手動追加しても増えない
+        a.add_device("robstride:rs03:8");
+        assert_eq!(a.devices.len(), 2);
+        // 別ファミリーなら同じアドレスで共存できる
+        a.add_device("odrive:8");
+        assert_eq!(a.devices.len(), 3);
+    }
+
+    #[test]
+    fn changing_device_protocol_keeps_single_entry() {
+        let mut a = app();
+        a.set_protocol("robstride:rs03");
+        a.track_device(&feedback(8));
+        assert_eq!(a.devices.len(), 1);
+        a.set_device_protocol("robstride:rs02");
+        for _ in 0..2 {
+            a.track_device(&feedback(8));
+        }
+        assert_eq!(a.devices.len(), 1);
+        assert_eq!(a.protos[a.devices.values().next().unwrap().proto].name, "robstride:rs02");
+    }
+
+    #[test]
+    fn model_info_switches_device_to_the_reported_model() {
+        let mut a = app();
+        a.set_protocol("robstride:rs03"); // 選択中は rs03 だが、実機は RS02
+        let info = |model: u8| Frame::new(0x020008FD, true, vec![0x00, 0xC4, 0x56, 0x00, model, 0x03, 0x14, 0x07]);
+        a.track_device(&feedback(8)); // まず rs03 として検出される
+        assert_eq!(a.protos[a.devices.values().next().unwrap().proto].name, "robstride:rs03");
+        a.track_device(&info(2));
+        assert_eq!(a.devices.len(), 1);
+        let d = a.devices.values().next().unwrap();
+        assert_eq!(a.protos[d.proto].name, "robstride:rs02");
+        assert!(d.msgs.iter().all(|m| m.name == "ModelInfo"), "{:?}", d.msgs.iter().map(|m| &m.name).collect::<Vec<_>>());
+        assert!(a.status.contains("robstride:rs02"));
+        // 切り替え後の同じ ModelInfo や Feedback で重複しない
+        a.track_device(&info(2));
+        a.track_device(&feedback(8));
+        assert_eq!(a.devices.len(), 1);
+        // 登録外の ID でも ModelInfo から検出して、その機種で登録される
+        let mut b = app();
+        b.set_protocol("robstride:rs00");
+        b.track_device(&Frame::new(0x020009FD, true, vec![0x00, 0xC4, 0x56, 0x00, 0x03, 0x01, 0x32, 0x07]));
+        assert_eq!(b.devices.len(), 1);
+        assert_eq!(b.protos[b.devices.values().next().unwrap().proto].name, "robstride:rs03");
     }
 }

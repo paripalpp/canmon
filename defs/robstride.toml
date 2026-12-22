@@ -632,6 +632,22 @@ set = { host_id = 253 }
 params = []
 
 [[action]]
+name = "設定: CAN ID 変更"
+message = "SetCanId"
+kind = "command"
+description = "モータのCAN IDを new_id に変更 (1-127 推奨。0xFD/0xFE は予約)。変更後は新IDで応答し、効果が残らない場合は「保存: パラメータ」"
+set = { host_id = 253 }
+params = ["new_id"]
+
+[[action]]
+name = "保存: パラメータ"
+message = "SaveParams"
+kind = "command"
+description = "現在のパラメータ (ID・モード等) を不揮発メモリに保存"
+set = { host_id = 253 }
+params = []
+
+[[action]]
 name = "指令: MIT 運動制御"
 message = "MotionControl"
 kind = "command"

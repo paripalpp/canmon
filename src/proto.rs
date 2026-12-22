@@ -1445,4 +1445,16 @@ when = { id = "1,0x20-0x2F" }
         let d = p.decode(&fr(0x0400FD08, true, &[1, 0, 0, 0, 0, 0, 0, 0])).unwrap();
         assert_eq!(d.name, "Stop");
     }
+
+    #[test]
+    fn robstride_set_can_id_action() {
+        let p = builtin("robstride:rs02");
+        let mut u = BTreeMap::new();
+        u.insert("new_id".to_string(), "9".to_string());
+        let f = p.encode_action(act_index(&p, "CAN ID 変更"), 8, &u).unwrap();
+        assert_eq!((f.id, f.ext), ((7 << 24) | (9 << 16) | (0xFD << 8) | 8, true));
+        assert_eq!(p.decode(&f).unwrap().name, "SetCanId");
+        let f = p.encode_action(act_index(&p, "保存"), 9, &no_user()).unwrap();
+        assert_eq!(f.id, (22 << 24) | (0xFD << 8) | 9);
+    }
 }
