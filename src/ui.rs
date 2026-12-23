@@ -57,7 +57,7 @@ fn draw_builder(t: &mut Term, app: &App, area: Rect) {
                 .map(|(n, d)| {
                     ListItem::new(Line::from(vec![
                         Span::styled(format!("{n:<26}"), Style::new().bold()),
-                        Span::styled(d.to_string(), Style::new().fg(Color::DarkGray)),
+                        Span::styled(d.to_string(), Style::new().dark_gray()),
                     ]))
                 })
                 .collect();
@@ -81,7 +81,7 @@ fn draw_builder(t: &mut Term, app: &App, area: Rect) {
                     Span::styled(format!("{:<namew$}", s.name), Style::new().fg(Color::Cyan)),
                     Span::raw(" = "),
                     Span::styled(format!("{}{cursor}", b.vals[i]), st),
-                    Span::styled(format!("    {}", s.hint), Style::new().fg(Color::DarkGray)),
+                    Span::styled(format!("    {}", s.hint), Style::new().dark_gray()),
                 ]));
             }
             let sel = b.sel == b.specs.len();
@@ -90,7 +90,7 @@ fn draw_builder(t: &mut Term, app: &App, area: Rect) {
                 Span::styled(format!("{:<namew$}", "period[ms]"), Style::new().fg(Color::Cyan)),
                 Span::raw(" = "),
                 Span::styled(format!("{}{}", b.period, if sel { "█" } else { "" }), if sel { Style::new().fg(Color::Black).bg(Color::Yellow).bold() } else { Style::new().bold() }),
-                Span::styled("    空=1回だけ送信 / 数値=その周期で送り続ける", Style::new().fg(Color::DarkGray)),
+                Span::styled("    空=1回だけ送信 / 数値=その周期で送り続ける", Style::new().dark_gray()),
             ]));
             t.render_widget(
                 Paragraph::new(lines).block(Block::bordered().title(format!(" {}{name} [{}]  ↑↓/Tab:項目  Enter:{}  Esc:{} ", if editing { "編集: " } else { "" }, proto.name, if editing { "更新" } else if b.action.is_some() { "実行" } else { "ジョブ追加" }, if editing || b.action.is_some() { "キャンセル" } else { "戻る" }))),
@@ -103,7 +103,7 @@ fn draw_builder(t: &mut Term, app: &App, area: Rect) {
                         Line::from(vec![
                             Span::styled("→ ", Style::new().fg(Color::LightGreen)),
                             Span::styled(format!("{}#{}", f.id_str(), f.data.iter().map(|b| format!("{b:02X}")).collect::<String>()), Style::new().bold()),
-                            Span::styled(format!("  ({} / DLC {})", if f.ext { "EXT" } else { "STD" }, f.data.len()), Style::new().fg(Color::DarkGray)),
+                            Span::styled(format!("  ({} / DLC {})", if f.ext { "EXT" } else { "STD" }, f.data.len()), Style::new().dark_gray()),
                         ]),
                         Line::from(Span::styled(dec, Style::new().fg(Color::LightCyan))),
                     ]
@@ -284,7 +284,7 @@ fn draw_msgs(t: &mut Term, app: &mut App, full: Rect) {
             Some((dec, idstr)) => {
                 let mut spans: Vec<Span> = Vec::new();
                 for (k, v) in dec.ids.iter().map(|(k, v)| (k, v)).chain(dec.fields.iter().map(|(k, v)| (k, v))) {
-                    spans.push(Span::styled(format!("{k}="), Style::new().fg(Color::DarkGray)));
+                    spans.push(Span::styled(format!("{k}="), Style::new().dark_gray()));
                     spans.push(Span::styled(v.clone(), Style::new().bold()));
                     spans.push(Span::raw("   "));
                 }
@@ -305,7 +305,7 @@ fn draw_msgs(t: &mut Term, app: &mut App, full: Rect) {
 
 fn draw_fw(t: &mut Term, app: &mut App, area: Rect) {
     let now = app.now();
-    let (dim, key) = (Style::new().fg(Color::DarkGray), Style::new().fg(Color::Cyan).bold());
+    let (dim, key) = (Style::new().dark_gray(), Style::new().fg(Color::Cyan).bold());
     let [cfg, prog, log] = Layout::vertical([Constraint::Length(8), Constraint::Length(6), Constraint::Min(3)]).areas(area);
 
     let file_info = match std::fs::metadata(crate::fw::expand_tilde(app.fw_path.trim())) {
@@ -412,7 +412,7 @@ fn draw_tx(t: &mut Term, app: &mut App, area: Rect) {
             let (state, style) = if j.active {
                 ("● RUN", Style::new().fg(Color::LightGreen))
             } else {
-                ("○ off", Style::new().fg(Color::DarkGray))
+                ("○ off", Style::new().dark_gray())
             };
             Row::new(vec![
                 Cell::from(j.text.clone()),
@@ -492,17 +492,26 @@ fn age_text(now: f64, ts: Option<f64>) -> String {
 }
 
 fn draw_devices(t: &mut Term, app: &mut App, area: Rect) {
-    let now = app.now();
     app.dev_sel = app.dev_sel.min(app.devices.len().saturating_sub(1));
     let [main, help] = Layout::vertical([Constraint::Min(8), Constraint::Length(3)]).areas(area);
     let [top, bottom] = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(main);
     let left_w = (area.width as u32 * 45 / 100).clamp(46, 72) as u16;
     let [left, right] = Layout::horizontal([Constraint::Length(left_w), Constraint::Min(20)]).areas(top);
-    let list_focus = !app.dev_focus_actions;
-    let focus_style = |f: bool| if f { Style::new().fg(Color::Cyan) } else { Style::new().fg(Color::DarkGray) };
 
-    // --- 操作説明 (タイトルに詰めると狭い端末で隠れるので、専用の行に出す)
-    let (hl, dl) = (Style::new().fg(Color::Cyan).bold(), Style::new().fg(Color::DarkGray));
+    draw_dev_help(t, app, help);
+    draw_dev_list(t, app, left);
+    draw_dev_state(t, app, right);
+    draw_dev_actions(t, app, bottom);
+}
+
+fn focus_style(focused: bool) -> Style {
+    Style::new().fg(if focused { Color::Cyan } else { Color::DarkGray })
+}
+
+/// 操作説明 (タイトルに詰めると狭い端末で隠れるので、専用の行に出す)
+fn draw_dev_help(t: &mut Term, app: &App, help: Rect) {
+    let list_focus = !app.dev_focus_actions;
+    let (hl, dl) = (Style::new().fg(Color::Cyan).bold(), Style::new().dark_gray());
     let help_lines = vec![
         Line::from(vec![
             Span::styled(" [一覧] ", if list_focus { hl } else { dl }),
@@ -515,8 +524,11 @@ fn draw_devices(t: &mut Term, app: &mut App, area: Rect) {
         Line::from(Span::styled(" ping=疎通確認  poll=状態取得  cmd=指令値 (周期にするとその間隔で送り続けます)", dl)),
     ];
     t.render_widget(Paragraph::new(help_lines), help);
+}
 
-    // --- デバイス一覧
+fn draw_dev_list(t: &mut Term, app: &App, left: Rect) {
+    let now = app.now();
+    let list_focus = !app.dev_focus_actions;
     let rows: Vec<Row> = app
         .devices
         .values()
@@ -549,8 +561,11 @@ fn draw_devices(t: &mut Term, app: &mut App, area: Rect) {
     .block(Block::bordered().border_style(focus_style(list_focus)).title(format!(" Devices ({}) ", app.devices.len())));
     let mut st = TableState::default().with_selected(if app.devices.is_empty() { None } else { Some(app.dev_sel) });
     t.render_stateful_widget(table, left, &mut st);
+}
 
-    // --- 状態パネル
+/// 選択中デバイスの受信内容
+fn draw_dev_state(t: &mut Term, app: &App, right: Rect) {
+    let now = app.now();
     let mut lines: Vec<Line> = Vec::new();
     let sel = app.sel_device();
     let title = match sel {
@@ -570,7 +585,7 @@ fn draw_devices(t: &mut Term, app: &mut App, area: Rect) {
         }
         Some(d) => {
             if let Some(r) = d.ping_rtt_ms {
-                lines.push(Line::from(vec![Span::styled("ping ", Style::new().fg(Color::DarkGray)), Span::styled(format!("応答あり {r:.1} ms"), Style::new().fg(Color::LightGreen).bold())]));
+                lines.push(Line::from(vec![Span::styled("ping ", Style::new().dark_gray()), Span::styled(format!("応答あり {r:.1} ms"), Style::new().fg(Color::LightGreen).bold())]));
             } else if d.ping_sent.is_some() {
                 lines.push(Line::from(Span::styled("ping 応答待ち…", Style::new().fg(Color::Yellow))));
             }
@@ -581,7 +596,7 @@ fn draw_devices(t: &mut Term, app: &mut App, area: Rect) {
                         Style::new().fg(if pass { Color::LightCyan } else { Color::Gray }).bold(),
                     )];
                     for (k, v) in &m.fields {
-                        spans.push(Span::styled(format!("{k}="), Style::new().fg(Color::DarkGray)));
+                        spans.push(Span::styled(format!("{k}="), Style::new().dark_gray()));
                         spans.push(Span::raw(format!("{v}  ")));
                     }
                     lines.push(Line::from(spans));
@@ -593,8 +608,11 @@ fn draw_devices(t: &mut Term, app: &mut App, area: Rect) {
         }
     }
     t.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(Block::bordered().title(title)), right);
+}
 
-    // --- アクション一覧 (選択中デバイスのプロトコルのもの)
+/// 選択中デバイスのプロトコルのアクション一覧
+fn draw_dev_actions(t: &mut Term, app: &mut App, bottom: Rect) {
+    let list_focus = !app.dev_focus_actions;
     let Some((pi, addr)) = app.sel_dev() else {
         t.render_widget(
             Paragraph::new("  デバイスを選択 / 追加すると、そのデバイスのプロトコルのアクションが表示されます。".dark_gray())
@@ -624,7 +642,7 @@ fn draw_devices(t: &mut Term, app: &mut App, area: Rect) {
                 Cell::from(a.name.clone()).style(Style::new().bold()),
                 Cell::from(if params.is_empty() { "-".to_string() } else { params.join(", ") }),
                 Cell::from(run.clone().unwrap_or_default()).style(Style::new().fg(if run.as_deref().is_some_and(|r| r.starts_with('●')) { Color::LightGreen } else { Color::DarkGray })),
-                Cell::from(a.description.clone()).style(Style::new().fg(Color::DarkGray)),
+                Cell::from(a.description.clone()).style(Style::new().dark_gray()),
             ])
         })
         .collect();

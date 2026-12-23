@@ -234,7 +234,7 @@ fn demo_generator(tx: Sender<Event>, start: Instant) {
         next: u64,
         n: u64,
     }
-    let mut sigs = vec![
+    let mut sigs = [
         Sig { id: 0x100, ext: false, period_ms: 10, next: 0, n: 0 },
         Sig { id: 0x123, ext: false, period_ms: 20, next: 0, n: 0 },
         Sig { id: 0x200, ext: false, period_ms: 100, next: 0, n: 0 },
@@ -553,9 +553,9 @@ pub fn parse_bitrate(s: &str) -> Result<u32> {
 }
 
 pub fn fmt_bitrate(bps: u32) -> String {
-    if bps % 1_000_000 == 0 {
+    if bps.is_multiple_of(1_000_000) {
         format!("{}M", bps / 1_000_000)
-    } else if bps % 1_000 == 0 {
+    } else if bps.is_multiple_of(1_000) {
         format!("{}k", bps / 1_000)
     } else {
         format!("{bps}")

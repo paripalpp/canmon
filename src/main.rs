@@ -147,10 +147,10 @@ fn main() -> Result<()> {
     for t in &pre.tx {
         app.add_tx(t);
     }
-    if let Some(n) = &app.preset_name {
-        if app.status.starts_with("下部") {
-            app.status = format!("プリセット {n} を読み込みました");
-        }
+    if let Some(n) = &app.preset_name
+        && app.status.starts_with("下部")
+    {
+        app.status = format!("プリセット {n} を読み込みました");
     }
 
     let mut term = ratatui::init();
@@ -194,94 +194,111 @@ fn on_key(app: &mut App, k: KeyEvent) {
         return;
     }
 
-    if let Mode::Input(kind, buf) = &mut app.mode {
-        match k.code {
-            KeyCode::Esc => app.mode = Mode::Normal,
-            KeyCode::Backspace => {
-                buf.pop();
-            }
-            KeyCode::Char(c) => buf.push(c),
-            KeyCode::Tab if *kind == InputKind::FwFile => {
-                let (done, cands) = fw::complete_path(buf);
-                *buf = done;
-                app.status = if cands.is_empty() {
-                    String::new()
-                } else {
-                    let shown: Vec<&str> = cands.iter().take(12).map(|s| s.as_str()).collect();
-                    format!("{}{}", shown.join("  "), if cands.len() > 12 { format!("  … 他{}件", cands.len() - 12) } else { String::new() })
-                };
-            }
-            KeyCode::Enter => {
-                let (kind, text) = (*kind, std::mem::take(buf));
-                app.mode = Mode::Normal;
-                match kind {
-                    InputKind::Filter => match Filter::parse(&text) {
-                        Ok(f) => {
-                            app.status = if f.is_empty() { "フィルタ解除".into() } else { format!("フィルタ: {}", f.raw) };
-                            app.filter = f;
-                            app.scroll_back = 0;
-                        }
-                        Err(e) => app.status = format!("フィルタ書式エラー: {e}"),
-                    },
-                    InputKind::TxAdd => app.add_tx(&text),
-                    InputKind::DevAdd => app.add_device(&text),
-                    InputKind::DevProto => app.set_device_protocol(&text),
-                    InputKind::FwFile => {
-                        app.status.clear();
-                        app.fw_path = text.trim().to_string();
-                        app.fw_confirm = false;
-                    }
-                    InputKind::FwTarget | InputKind::FwHost => match App::parse_id8(&text) {
-                        Some(v) => {
-                            if kind == InputKind::FwTarget {
-                                app.fw_target = v;
-                            } else {
-                                app.fw_host = v;
-                            }
-                            app.fw_confirm = false;
-                        }
-                        None => app.status = "0..255 (または 0x00..0xFF) で入力してください".into(),
-                    },
-                    InputKind::TxEdit => app.replace_tx(app.tx_sel, &text),
-                    InputKind::Protocol => app.set_protocol(&text),
-                    InputKind::Bitrate => app.set_bitrate(&text),
-                    InputKind::SavePreset => app.save_preset(text.trim()),
-                }
-            }
-            _ => {}
-        }
+    if matches!(app.mode, Mode::Input(..)) {
+        on_input_key(app, k);
         return;
     }
 
-    let page = 20;
+    // タブ固有のキーを先に処理し、残りを共通のキーにする
+    let handled = match app.tab {
+        Tab::Devices => on_devices_key(app, k.code),
+        Tab::Transmit => on_transmit_key(app, k.code),
+        Tab::Fw => on_fw_key(app, k.code),
+        Tab::Trace | Tab::Messages => false,
+    };
+    if !handled {
+        on_global_key(app, k.code);
+    }
+}
+
+/// 下部の1行入力中のキー
+fn on_input_key(app: &mut App, k: KeyEvent) {
+    let Mode::Input(kind, buf) = &mut app.mode else { return };
+    let kind = *kind;
     match k.code {
-        KeyCode::Char('q') => {
-            if app.fw_running() {
-                app.status = "FW更新中は終了できません。中止するなら FW Update タブで Esc".into();
-            } else {
-                app.quit = true;
-            }
+        KeyCode::Esc => app.mode = Mode::Normal,
+        KeyCode::Backspace => {
+            buf.pop();
         }
-        KeyCode::Char('5') => app.tab = Tab::Fw,
-        KeyCode::Esc if app.tab == Tab::Fw => {
-            if app.fw_running() {
-                app.fw_abort();
-                app.status = "FW更新を中止しました (モータは更新途中の状態のままです。再度更新してください)".into();
-            } else {
+        KeyCode::Char(c) => buf.push(c),
+        KeyCode::Tab if kind == InputKind::FwFile => {
+            let (done, cands) = fw::complete_path(buf);
+            *buf = done;
+            app.status = candidates_text(&cands);
+        }
+        KeyCode::Enter => {
+            let text = std::mem::take(buf);
+            app.mode = Mode::Normal;
+            submit_input(app, kind, &text);
+        }
+        _ => {}
+    }
+}
+
+/// パス補完の候補一覧 (多いときは先頭だけ)
+fn candidates_text(cands: &[String]) -> String {
+    const MAX: usize = 12;
+    let shown: Vec<&str> = cands.iter().take(MAX).map(String::as_str).collect();
+    let more = if cands.len() > MAX { format!("  … 他{}件", cands.len() - MAX) } else { String::new() };
+    format!("{}{more}", shown.join("  "))
+}
+
+fn submit_input(app: &mut App, kind: InputKind, text: &str) {
+    match kind {
+        InputKind::Filter => match Filter::parse(text) {
+            Ok(f) => {
+                app.status = if f.is_empty() { "フィルタ解除".into() } else { format!("フィルタ: {}", f.raw) };
+                app.filter = f;
+                app.scroll_back = 0;
+            }
+            Err(e) => app.status = format!("フィルタ書式エラー: {e}"),
+        },
+        InputKind::TxAdd => app.add_tx(text),
+        InputKind::TxEdit => app.replace_tx(app.tx_sel, text),
+        InputKind::DevAdd => app.add_device(text),
+        InputKind::DevProto => app.set_device_protocol(text),
+        InputKind::FwFile => {
+            app.status.clear();
+            app.fw_path = text.trim().to_string();
+            app.fw_confirm = false;
+        }
+        InputKind::FwTarget | InputKind::FwHost => match App::parse_id8(text) {
+            Some(v) => {
+                if kind == InputKind::FwTarget {
+                    app.fw_target = v;
+                } else {
+                    app.fw_host = v;
+                }
                 app.fw_confirm = false;
-                app.status.clear();
             }
+            None => app.status = "0..255 (または 0x00..0xFF) で入力してください".into(),
+        },
+        InputKind::Protocol => app.set_protocol(text),
+        InputKind::Bitrate => app.set_bitrate(text),
+        InputKind::SavePreset => app.save_preset(text.trim()),
+    }
+}
+
+fn input(app: &mut App, kind: InputKind, init: impl Into<String>) {
+    app.mode = Mode::Input(kind, init.into());
+}
+
+/// FW Update タブ固有のキー。処理したら true
+fn on_fw_key(app: &mut App, code: KeyCode) -> bool {
+    let running = app.fw_running();
+    match code {
+        KeyCode::Esc if running => {
+            app.fw_abort();
+            app.status = "FW更新を中止しました (モータは更新途中の状態のままです。再度更新してください)".into();
         }
-        KeyCode::Char('f') if app.tab == Tab::Fw && !app.fw_running() => {
-            app.mode = Mode::Input(InputKind::FwFile, app.fw_path.clone());
+        KeyCode::Esc => {
+            app.fw_confirm = false;
+            app.status.clear();
         }
-        KeyCode::Char('i') if app.tab == Tab::Fw && !app.fw_running() => {
-            app.mode = Mode::Input(InputKind::FwTarget, app.fw_target.to_string());
-        }
-        KeyCode::Char('H') if app.tab == Tab::Fw && !app.fw_running() => {
-            app.mode = Mode::Input(InputKind::FwHost, format!("0x{:X}", app.fw_host));
-        }
-        KeyCode::Enter if app.tab == Tab::Fw && !app.fw_running() => {
+        KeyCode::Char('f') if !running => input(app, InputKind::FwFile, app.fw_path.clone()),
+        KeyCode::Char('i') if !running => input(app, InputKind::FwTarget, app.fw_target.to_string()),
+        KeyCode::Char('H') if !running => input(app, InputKind::FwHost, format!("0x{:X}", app.fw_host)),
+        KeyCode::Enter if !running => {
             if app.fw_confirm {
                 app.fw_start();
             } else if app.fw_path.trim().is_empty() {
@@ -290,66 +307,82 @@ fn on_key(app: &mut App, k: KeyEvent) {
                 app.fw_confirm = true;
             }
         }
+        _ => return false,
+    }
+    true
+}
+
+/// Devices タブ固有のキー。処理したら true
+fn on_devices_key(app: &mut App, code: KeyCode) -> bool {
+    match code {
+        KeyCode::Enter if app.dev_focus_actions => app.action_start(),
+        KeyCode::Enter => app.dev_focus_actions = true,
+        KeyCode::Char(' ') => app.action_toggle_periodic(),
+        KeyCode::Char('f') => app.dev_focus_actions = !app.dev_focus_actions,
+        KeyCode::Char('n') => {
+            let init = app.active_proto().map(|p| format!("{}:", p.name)).unwrap_or_default();
+            input(app, InputKind::DevAdd, init);
+        }
+        KeyCode::Char('t') => {
+            if let Some(d) = app.sel_device() {
+                let init = app.protos[d.proto].name.clone();
+                input(app, InputKind::DevProto, init);
+            }
+        }
+        KeyCode::Delete => app.remove_device(),
+        _ => return false,
+    }
+    true
+}
+
+/// Transmit タブ固有のキー。処理したら true
+fn on_transmit_key(app: &mut App, code: KeyCode) -> bool {
+    match code {
+        KeyCode::Enter => app.send_job(app.tx_sel),
+        KeyCode::Char(' ') => app.toggle_cyclic(),
+        KeyCode::Char('d') => app.delete_job(),
+        KeyCode::Char('e') => app.edit_job(),
+        _ => return false,
+    }
+    true
+}
+
+/// どのタブでも使えるキー
+fn on_global_key(app: &mut App, code: KeyCode) {
+    const PAGE: i64 = 20;
+    match code {
+        KeyCode::Char('q') if app.fw_running() => {
+            app.status = "FW更新中は終了できません。中止するなら FW Update タブで Esc".into();
+        }
+        KeyCode::Char('q') => app.quit = true,
         KeyCode::Tab | KeyCode::Right => switch_tab(app, 1),
         KeyCode::BackTab | KeyCode::Left => switch_tab(app, -1),
-        KeyCode::Char('1') => app.tab = Tab::Trace,
-        KeyCode::Char('2') => app.tab = Tab::Messages,
-        KeyCode::Char('3') => app.tab = Tab::Devices,
-        KeyCode::Char('4') => app.tab = Tab::Transmit,
+        KeyCode::Char(c @ '1'..='5') => app.tab = Tab::ALL[c as usize - '1' as usize],
         KeyCode::Char('p') => {
             app.paused = !app.paused;
             app.status = if app.paused { "停止中 (受信は破棄されます)".into() } else { "再開".into() };
         }
         KeyCode::Char('c') => app.clear(),
         KeyCode::Char('s') => app.save_log(),
-        KeyCode::Char('P') | KeyCode::Char('d') if k.code == KeyCode::Char('P') || app.tab != Tab::Transmit => {
+        // Transmit の d は削除 (on_transmit_key が先に処理する)
+        KeyCode::Char('P' | 'd') => {
             let init = app.active_proto().map(|p| p.name.clone()).unwrap_or_default();
-            app.mode = Mode::Input(InputKind::Protocol, init);
+            input(app, InputKind::Protocol, init);
         }
         KeyCode::Char('m') => app.open_builder(),
-        KeyCode::Char('b') => {
-            let init = app.bitrate.map(|b| b.to_string()).unwrap_or_default();
-            app.mode = Mode::Input(InputKind::Bitrate, init);
-        }
-        KeyCode::Char('w') => {
-            let init = app.preset_name.clone().unwrap_or_else(|| preset::DEFAULT_NAME.into());
-            app.mode = Mode::Input(InputKind::SavePreset, init);
-        }
-        KeyCode::Char('/') => app.mode = Mode::Input(InputKind::Filter, app.filter.raw.clone()),
-        KeyCode::Char('x') | KeyCode::Char('a') => {
+        KeyCode::Char('b') => input(app, InputKind::Bitrate, app.bitrate.map(|b| b.to_string()).unwrap_or_default()),
+        KeyCode::Char('w') => input(app, InputKind::SavePreset, app.preset_name.clone().unwrap_or_else(|| preset::DEFAULT_NAME.into())),
+        KeyCode::Char('/') => input(app, InputKind::Filter, app.filter.raw.clone()),
+        KeyCode::Char('x' | 'a') => {
             app.tab = Tab::Transmit;
-            app.mode = Mode::Input(InputKind::TxAdd, String::new());
+            input(app, InputKind::TxAdd, "");
         }
         KeyCode::Up | KeyCode::Char('k') => nav(app, -1),
         KeyCode::Down | KeyCode::Char('j') => nav(app, 1),
-        KeyCode::PageUp => nav(app, -page),
-        KeyCode::PageDown => nav(app, page),
+        KeyCode::PageUp => nav(app, -PAGE),
+        KeyCode::PageDown => nav(app, PAGE),
         KeyCode::Home => nav(app, i64::MIN / 2),
         KeyCode::End => nav(app, i64::MAX / 2),
-        KeyCode::Enter if app.tab == Tab::Transmit => app.send_job(app.tx_sel),
-        KeyCode::Enter if app.tab == Tab::Devices => {
-            if app.dev_focus_actions {
-                app.action_start();
-            } else {
-                app.dev_focus_actions = true;
-            }
-        }
-        KeyCode::Char(' ') if app.tab == Tab::Devices => app.action_toggle_periodic(),
-        KeyCode::Char('f') if app.tab == Tab::Devices => app.dev_focus_actions = !app.dev_focus_actions,
-        KeyCode::Char('n') if app.tab == Tab::Devices => {
-            let init = app.active_proto().map(|p| format!("{}:", p.name)).unwrap_or_default();
-            app.mode = Mode::Input(InputKind::DevAdd, init);
-        }
-        KeyCode::Char('t') if app.tab == Tab::Devices => {
-            if let Some(d) = app.sel_device() {
-                let init = app.protos[d.proto].name.clone();
-                app.mode = Mode::Input(InputKind::DevProto, init);
-            }
-        }
-        KeyCode::Delete if app.tab == Tab::Devices => app.remove_device(),
-        KeyCode::Char(' ') if app.tab == Tab::Transmit => app.toggle_cyclic(),
-        KeyCode::Char('d') if app.tab == Tab::Transmit => app.delete_job(),
-        KeyCode::Char('e') if app.tab == Tab::Transmit => app.edit_job(),
         _ => {}
     }
 }
