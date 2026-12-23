@@ -196,6 +196,7 @@ RobStride の AT 形式 (`41 54 …`) をデコードして、通信タイプ名
 | RobStride の機種・FW の読み取り (RS02 / RS03) | 確認済み |
 | RobStride のキャリブレーション 4 種 (RS02 / RS03) | 確認済み (MotorStudio と同じ動き) |
 | ビットレート 250k 以下・5M〜2M (USB-CAN アダプタ) | 未確認 (使用者の報告に基づく) |
-| RobStride の ID 変更 / 機種による自動切替 / FW Update | 未確認 (擬似デバイスでのテストのみ) |
+| RobStride の FW Update (モータのファーム) | 確認済み |
+| RobStride の ID 変更 / 機種による自動切替 | 未確認 (擬似デバイスでのテストのみ) |
 | 基板用ファーム (FWIOEX1 系) の確認と更新 | 未確認 (擬似デバイスでのテストのみ) |
 | damiao / odrive / vesc の定義 | 未確認 (公式資料・ソースに基づく。VESC はソースで確認) |
