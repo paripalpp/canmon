@@ -14,6 +14,11 @@
 //! ACK は同じ mode、ID = `mode<<24 | result<<16 | target<<8 | host`。
 //! result は 0x00=成功 / 0xF0=失敗。ING の失敗時は payload 先頭2バイト (u16 LE) が
 //! 再送すべきパケット番号 (断点続傳)。
+//!
+//! # 基板用ファームの確認 (FWIOEX1 系。モータのファームには影響しない)
+//! .bin の 0xC0 に識別情報 (`FWIF`: 基板ID、対応ハードリビジョン、サイズ、CRC-32) があれば基板用とみなし、
+//! START の前に mode 17 で相手の基板ID (0xF002) とリビジョン (0xF003) を読む。一致しない・答えない相手
+//! (モータなど) には START を送らない。識別情報のない .bin は従来どおりの手順。
 
 use crate::can::Frame;
 
@@ -22,6 +27,14 @@ pub const MODE_START: u32 = 11;
 pub const MODE_INFO: u32 = 12;
 pub const MODE_ING: u32 = 13;
 pub const MODE_END: u32 = 14;
+/// パラメータ読み出し (基板用ファームの確認に使う)
+pub const MODE_READ: u32 = 17;
+
+const INFO_OFFSET: usize = 0xC0;
+const INFO_LEN: usize = 32;
+const INFO_MAGIC: u32 = 0x4649_5746; // "FWIF"
+const PARAM_BOARD_ID: u16 = 0xF002;
+const PARAM_HW_REV: u16 = 0xF003;
 
 /// ファームウェアの最大サイズ (OTA.py と同じ)
 pub const MAX_BIN: usize = 0x80000;
@@ -33,9 +46,47 @@ const MAX_SENDS: u32 = 3;
 /// 進捗なしで再送要求が続いたら諦める回数
 const MAX_RESYNC: u32 = 20;
 
+/// 基板用ファームの識別情報
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BoardImage {
+    pub board_id: u32,
+    pub hw_rev_mask: u32,
+    pub version: u32,
+}
+
+/// zlib と同じ CRC-32。`zero_at` からの 4 バイトは 0 として計算する。
+fn crc32(data: &[u8], zero_at: usize) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for (i, &b) in data.iter().enumerate() {
+        crc ^= if (zero_at..zero_at + 4).contains(&i) { 0 } else { b as u32 };
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
+/// 識別情報があれば返す。なければ `None` (モータのファーム等)。壊れていれば `Err`。
+pub fn board_image(bin: &[u8]) -> Result<Option<BoardImage>, String> {
+    if bin.len() < INFO_OFFSET + INFO_LEN {
+        return Ok(None);
+    }
+    let word = |i: usize| u32::from_le_bytes(bin[INFO_OFFSET + i * 4..INFO_OFFSET + i * 4 + 4].try_into().unwrap());
+    if word(0) != INFO_MAGIC {
+        return Ok(None);
+    }
+    let (size, crc) = (word(4) as usize, word(5));
+    if size != bin.len() || crc32(bin, INFO_OFFSET + 20) != crc {
+        return Err("基板用ファームのサイズ / CRC が識別情報と一致しません (ファイルが壊れているか、ビルド後処理がされていません)".into());
+    }
+    Ok(Some(BoardImage { board_id: word(1), hw_rev_mask: word(2), version: word(3) }))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Announce,
+    /// 基板用ファームのとき: 相手の基板ID・リビジョンを確認
+    Identify,
     Start,
     Info,
     Data,
@@ -48,6 +99,7 @@ impl Phase {
     pub fn label(self) -> &'static str {
         match self {
             Phase::Announce => "デバイスID取得",
+            Phase::Identify => "基板の確認",
             Phase::Start => "START",
             Phase::Info => "INFO",
             Phase::Data => "書き込み中",
@@ -56,6 +108,11 @@ impl Phase {
             Phase::Failed => "失敗",
         }
     }
+    /// START を送る前 (相手はまだ何も変わっていない)
+    pub fn before_start(self) -> bool {
+        matches!(self, Phase::Announce | Phase::Identify)
+    }
+
     pub fn running(self) -> bool {
         !matches!(self, Phase::Done | Phase::Failed)
     }
@@ -124,6 +181,10 @@ pub struct Ota {
     pub host: u8,
     pub phase: Phase,
     pub uid: Option<[u8; 8]>,
+    /// 基板用ファームなら識別情報
+    pub board: Option<BoardImage>,
+    /// 基板IDの一致を確認済み (次はリビジョン)
+    board_id_ok: bool,
     pub packs: u32,
     /// 次に送る (または応答待ちの) パケット番号
     pub next: u32,
@@ -148,12 +209,15 @@ impl Ota {
             return Err(format!("ファイルが大きすぎます ({} > {} バイト)", bin.len(), MAX_BIN));
         }
         let packs = bin.len().div_ceil(8) as u32;
+        let board = board_image(&bin)?;
         Ok(Ota {
             bin,
             target,
             host,
             phase: Phase::Announce,
             uid: None,
+            board,
+            board_id_ok: false,
             packs,
             next: 0,
             last: None,
@@ -219,6 +283,30 @@ impl Ota {
         self.frame(MODE_ING, i, p)
     }
 
+    fn read_frame(&self, idx: u16) -> Frame {
+        let mut p = idx.to_le_bytes().to_vec();
+        p.resize(8, 0);
+        self.frame(MODE_READ, self.host as u32, p)
+    }
+
+    /// mode 17 の応答なら `Some(Ok(値))`、読めないという応答なら `Some(Err(()))`。
+    fn read_reply(&self, f: &Frame, idx: u16) -> Option<Result<u32, ()>> {
+        if f.tx || mode_of(f)? != MODE_READ || (f.id & 0xFF) as u8 != self.host || ((f.id >> 8) & 0xFF) as u8 != self.target {
+            return None;
+        }
+        if f.data.len() < 8 || u16::from_le_bytes([f.data[0], f.data[1]]) != idx {
+            return None;
+        }
+        if (f.id >> 16) & 0xFF != 0 {
+            return Some(Err(()));
+        }
+        Some(Ok(u32::from_le_bytes(f.data[4..8].try_into().unwrap())))
+    }
+
+    fn start_frame(&self) -> Frame {
+        self.frame(MODE_START, self.host as u32, self.uid.unwrap_or_default().to_vec())
+    }
+
     /// 開始。最初に送るフレームを返す。
     pub fn start(&mut self, now: f64) -> Vec<Frame> {
         self.started = now;
@@ -250,9 +338,46 @@ impl Ota {
                 uid.copy_from_slice(&f.data[..8]);
                 self.uid = Some(uid);
                 self.note(format!("MCU UID: {}", uid.iter().map(|b| format!("{b:02X}")).collect::<String>()));
-                self.phase = Phase::Start;
-                let fr = self.frame(MODE_START, self.host as u32, uid.to_vec());
+                let fr = if let Some(b) = self.board {
+                    self.note(format!(
+                        "基板用ファーム {}.{}.{} (基板ID 0x{:08X})。相手を確認",
+                        b.version >> 16,
+                        (b.version >> 8) & 0xFF,
+                        b.version & 0xFF,
+                        b.board_id
+                    ));
+                    self.phase = Phase::Identify;
+                    self.read_frame(PARAM_BOARD_ID)
+                } else {
+                    self.phase = Phase::Start;
+                    self.start_frame()
+                };
                 self.emit(fr, now)
+            }
+            Phase::Identify => {
+                let Some(b) = self.board else { return vec![] };
+                let idx = if self.board_id_ok { PARAM_HW_REV } else { PARAM_BOARD_ID };
+                match self.read_reply(f, idx) {
+                    None => vec![],
+                    Some(Err(())) => self.fail_v(now, "相手に基板の識別情報がありません。基板用のファームは書けません (モータのIDを指定していませんか)"),
+                    Some(Ok(v)) if !self.board_id_ok => {
+                        if v != b.board_id {
+                            return self.fail_v(now, &format!("基板が違います: ファームは 0x{:08X} 用、相手は 0x{v:08X}", b.board_id));
+                        }
+                        self.board_id_ok = true;
+                        let fr = self.read_frame(PARAM_HW_REV);
+                        self.emit(fr, now)
+                    }
+                    Some(Ok(rev)) => {
+                        if rev >= 32 || b.hw_rev_mask & (1 << rev) == 0 {
+                            return self.fail_v(now, &format!("このファームはハードリビジョン {rev} に対応していません"));
+                        }
+                        self.note(format!("基板を確認 (リビジョン {rev})"));
+                        self.phase = Phase::Start;
+                        let fr = self.start_frame();
+                        self.emit(fr, now)
+                    }
+                }
             }
             Phase::Start => match self.ack_of(f, MODE_START) {
                 Some(true) => {
@@ -548,6 +673,76 @@ mod tests {
             ota.on_frame(&ack(13, 0xF0, vec![0, 0]), 0.0);
         }
         assert_eq!(ota.phase, Phase::Failed);
+    }
+
+    const BOARD: u32 = 0x3158_4F49;
+
+    /// 識別情報入りの基板用イメージ
+    fn board_bin(n: usize, mask: u32) -> Vec<u8> {
+        let mut b = image(n);
+        for (i, w) in [INFO_MAGIC, BOARD, mask, 0x0001_0000, n as u32, 0, 0, 0].iter().enumerate() {
+            b[0xC0 + i * 4..0xC4 + i * 4].copy_from_slice(&w.to_le_bytes());
+        }
+        let crc = crc32(&b, 0xC0 + 20);
+        b[0xD4..0xD8].copy_from_slice(&crc.to_le_bytes());
+        b
+    }
+
+    /// 識別情報の問い合わせまで進め、(状態, index, 値) の応答を順に返したときの結果
+    fn identify(replies: &[(u32, u16, u32)]) -> (Ota, Vec<Frame>) {
+        let mut ota = Ota::new(board_bin(1000, 1 << 1), 0x70, 0xFD).unwrap();
+        ota.start(0.0);
+        let mut out = ota.on_frame(&Frame::new((0x70 << 8) | 0xFE, true, UID.to_vec()), 0.1);
+        assert_eq!((out[0].id, out[0].data[..2].to_vec()), ((17 << 24) | (0xFD << 8) | 0x70, vec![0x02, 0xF0]));
+        for &(status, idx, v) in replies {
+            let mut d = vec![idx as u8, (idx >> 8) as u8, 0, 0];
+            d.extend(v.to_le_bytes());
+            out = ota.on_frame(&Frame::new((17 << 24) | (status << 16) | (0x70 << 8) | 0xFD, true, d), 0.2);
+        }
+        (ota, out)
+    }
+
+    #[test]
+    fn crc_matches_zlib() {
+        assert_eq!(crc32(b"123456789", 100), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn board_image_starts_only_on_matching_board() {
+        let (ota, out) = identify(&[(0, 0xF002, BOARD), (0, 0xF003, 1)]);
+        assert_eq!(ota.phase, Phase::Start);
+        assert_eq!((out[0].id, out[0].data.clone()), ((11 << 24) | (0xFD << 8) | 0x70, UID.to_vec()));
+
+        for replies in [
+            &[(1, 0xF002, 0)][..],                      // 読めない (モータ)
+            &[(0, 0xF002, 0x1234_5678)][..],            // 別の基板
+            &[(0, 0xF002, BOARD), (0, 0xF003, 2)][..],  // 非対応リビジョン
+        ] {
+            let (ota, out) = identify(replies);
+            assert_eq!(ota.phase, Phase::Failed, "{replies:?}");
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn board_image_is_never_started_without_reply() {
+        let mut ota = Ota::new(board_bin(1000, 2), 3, 0xFD).unwrap();
+        ota.start(0.0);
+        ota.on_frame(&Frame::new((3 << 8) | 0xFE, true, UID.to_vec()), 0.0);
+        let mut sent = vec![];
+        for t in 1..6 {
+            sent.extend(ota.on_tick(t as f64 * 2.1));
+        }
+        assert_eq!(ota.phase, Phase::Failed);
+        assert!(sent.iter().all(|f| mode_of(f) == Some(MODE_READ)));
+    }
+
+    #[test]
+    fn corrupted_board_image_is_refused_and_motor_image_is_not_checked() {
+        let mut bad = board_bin(1000, 2);
+        bad[900] ^= 1;
+        assert!(Ota::new(bad, 3, 0xFD).is_err());
+        assert!(Ota::new(image(1000), 3, 0xFD).unwrap().board.is_none());
     }
 
     #[test]

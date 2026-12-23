@@ -288,8 +288,13 @@ fn on_fw_key(app: &mut App, code: KeyCode) -> bool {
     let running = app.fw_running();
     match code {
         KeyCode::Esc if running => {
+            let unwritten = app.fw.as_ref().is_some_and(|o| o.phase.before_start());
             app.fw_abort();
-            app.status = "FW更新を中止しました (モータは更新途中の状態のままです。再度更新してください)".into();
+            app.status = if unwritten {
+                "FW更新を中止しました (まだ何も書き込んでいません)".into()
+            } else {
+                "FW更新を中止しました (相手は更新途中の状態のままです。再度更新してください)".into()
+            };
         }
         KeyCode::Esc => {
             app.fw_confirm = false;
